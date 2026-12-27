@@ -356,6 +356,12 @@ MIN_NET_PROFIT_PCT_ENV = float(_env_clean("MIN_NET_PROFIT_PCT", "0.0005"))
 # 1.125R (25%), TP3 = 100% = 1.5R (vaste TP, rest 25%).
 RISK_REWARD_ENV = float(_env_clean("RISK_REWARD", "1.5"))
 
+# Minimum-TP-afstandfilter (kosten-gate) is UIT by default: bij een te krappe
+# ATR-SL wordt een entry niet meer geblokkeerd omdat 1:1.5 TP onder de
+# kosten-drempel (fees + slippage + marge) valt. Zet
+# TP_MIN_DISTANCE_ENABLED=true om die blokkade weer in te schakelen.
+TP_MIN_DISTANCE_ENABLED = _env_clean("TP_MIN_DISTANCE_ENABLED", "False").lower() == "true"
+
 
 DYN_SLIPPAGE_ENABLED       = _env_clean("DYN_SLIPPAGE_ENABLED", "True").lower() == "true"
 DYN_SLIPPAGE_BOOK_DEPTH    = int(_env_clean("DYN_SLIPPAGE_BOOK_DEPTH", "5"))
@@ -426,6 +432,7 @@ class Config:
         self.MAX_DAILY_LOSS_PCT = DAILY_STOP_LOSS
         self.MIN_EQUITY_USDC = 10.0
         self.RISK_REWARD = RISK_REWARD_ENV
+        self.TP_MIN_DISTANCE_ENABLED = TP_MIN_DISTANCE_ENABLED
         self.CORRELATION_MAX_SAME_DIRECTION = CORRELATION_MAX_SAME_DIRECTION
         self.ONLY_ONE_DIRECTION_AT_A_TIME = ONLY_ONE_DIRECTION_AT_A_TIME
 
@@ -4535,7 +4542,8 @@ class TradingBot:
 
             min_tp = get_min_tp_distance_pct(coin)
             actual_tp_dist = abs(tp - price) / price
-            if actual_tp_dist < min_tp and not force:
+            if (self.cfg.TP_MIN_DISTANCE_ENABLED and not force
+                    and actual_tp_dist < min_tp):
                 msg = f"TP te dichtbij ({actual_tp_dist*100:.3f}% < {min_tp*100:.3f}%)"
                 self.log(f"skip {coin}: {msg}")
                 self._record_skip(coin, msg)
