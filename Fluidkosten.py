@@ -1092,21 +1092,34 @@ API_KEYS_VALID = validate_api_keys()
 
 
 # =====================================================================
-# v189 FIX 4: PAPER-PERIODE EERST
-#   - De bot start standaard ALTIJD in PAPER.
-#   - LIVE is alleen mogelijk als ALLE drie de voorwaarden kloppen:
-#       1) TRADING_MODE=LIVE (expliciet gevraagd)
-#       2) ALLOW_LIVE=true (bewuste env-goedkeuring)
-#       3) API keys valide
-#   - De state-file kan LIVE dus nooit meer stiekem herstellen.
+# LIVE START: standaard LIVE; PAPER vereist TRADING_MODE=PAPER.
+# LIVE start stopt bij ontbrekende sleutels of OKX_SIMULATED != 0.
 # =====================================================================
-TRADING_MODE_REQUESTED = _env_clean("TRADING_MODE", "PAPER").upper()
-ALLOW_LIVE_ENV = _env_clean("ALLOW_LIVE", "0").lower() in ("1", "true", "yes", "on")
+TRADING_MODE_REQUESTED = _env_clean("TRADING_MODE", "LIVE").upper()
+ALLOW_LIVE_ENV = _env_clean("ALLOW_LIVE", "1").lower() in ("1", "true", "yes", "on")
+
 
 def live_mode_permitted() -> bool:
     return (TRADING_MODE_REQUESTED == "LIVE"
             and ALLOW_LIVE_ENV
-            and API_KEYS_VALID)
+            and API_KEYS_VALID
+            and OKX_SIMULATED == "0")
+
+
+def startup_trading_mode() -> str:
+    if TRADING_MODE_REQUESTED == "PAPER":
+        return "PAPER"
+    if TRADING_MODE_REQUESTED != "LIVE":
+        raise RuntimeError(
+            f"Ongeldige TRADING_MODE '{TRADING_MODE_REQUESTED}'; gebruik LIVE of PAPER")
+    if not ALLOW_LIVE_ENV:
+        raise RuntimeError("LIVE start geblokkeerd: zet ALLOW_LIVE=true")
+    if not API_KEYS_VALID:
+        raise RuntimeError(
+            "LIVE start geblokkeerd: geldige OKX_API_KEY, OKX_API_SECRET en OKX_API_PASSPHRASE zijn vereist")
+    if OKX_SIMULATED != "0":
+        raise RuntimeError("LIVE start geblokkeerd: OKX_SIMULATED moet 0 zijn")
+    return "LIVE"
 
 
 # =====================================================================
@@ -4722,20 +4735,9 @@ class TradingBot:
         self.cfg = config
         self.ex = make_exchange()
         self.running = False
-        # v189 FIX 4: default PAPER; LIVE alleen bij expliciete dubbele
-        # env-goedkeuring (TRADING_MODE=LIVE én ALLOW_LIVE=true).
-        if live_mode_permitted():
-            self.mode = "LIVE"
-            log.warning("TRADING_MODE=LIVE + ALLOW_LIVE=true: LIVE-mode "
-                        "TOEGESTAAN bij opstart (paper-periode overgeslagen)")
-        else:
-            self.mode = "PAPER"
-            if TRADING_MODE_REQUESTED == "LIVE" and not ALLOW_LIVE_ENV:
-                log.warning("TRADING_MODE=LIVE gevraagd maar ALLOW_LIVE ontbreekt "
-                            "-> PAPER. Zet ALLOW_LIVE=true om live te gaan.")
-            elif TRADING_MODE_REQUESTED == "LIVE" and not API_KEYS_VALID:
-                log.warning("TRADING_MODE=LIVE gevraagd maar API-keys ongeldig "
-                            "-> PAPER.")
+        self.mode = startup_trading_mode()
+        if self.mode == "LIVE":
+            log.warning("LIVE-mode actief bij opstart; er kunnen echte orders worden geplaatst")
         self.auto_trade = config.AUTO_TRADE_DEFAULT
 
         self.lock = threading.RLock()
@@ -4804,6 +4806,9 @@ class TradingBot:
             self.ticker.start()
 
         self._load_state_file()
+        if self.mode == "LIVE" and not self.auto_trade:
+            self.auto_trade = True
+            log.warning("LIVE-start: auto_trade wordt aangezet omdat de bot in live trading start")
         self._refresh_balance(force=True)
 
         if self.cfg.RECONCILE_ON_STARTUP and API_KEYS_VALID:
@@ -5229,15 +5234,16 @@ class TradingBot:
 
     def _load_state_file(self):
         st = load_state()
-        if not st:
+        if not isinstance(st, dict):
+            return
+        if st.get("mode") != self.mode:
+            log.warning(
+                "State-file modus %s komt niet overeen met opstartmodus %s; state wordt overgeslagen",
+                st.get("mode"), self.mode)
             return
         try:
             self.paper_balance = float(st.get("paper_balance", self.paper_balance))
             self.live_balance = float(st.get("live_balance", self.live_balance))
-            # v189 FIX 4: LIVE herstellen uit de state-file mag alleen als
-            # de live-gate opnieuw kiest voor LIVE (anders: gedwongen PAPER).
-            if st.get("mode") in ("PAPER", "LIVE"):
-                self.mode = st["mode"] if live_mode_permitted() else "PAPER"
             self.auto_trade = bool(st.get("auto_trade", self.auto_trade))
             self.day_start_equity = float(st.get("day_start_equity", self.paper_balance))
             if st.get("day_start_date"):
@@ -7138,6 +7144,9 @@ class TradingBot:
             return self.mode
         if mode == self.mode:
             return self.mode
+        if mode == "LIVE" and not live_mode_permitted():
+            self.log("Mode switch naar LIVE geblokkeerd: live-mode is niet toegestaan")
+            return self.mode
 
         with self.lock:
             if self.positions:
@@ -8539,6 +8548,7 @@ def create_dashboard(bot):
 # MAIN
 # =====================================================================
 def main():
+    startup_mode = startup_trading_mode()
     print("=" * 70)
     print("  FluidTrades SMC Lite + UT Bot Alerts + WaveTrend Bot - OKX X-PERPS (v196)")
     print("  v196  NIEUW:")
@@ -8576,7 +8586,7 @@ def main():
     print(f"  TRAILING     : {'AAN' if CONFIG.TRAILING_STOP_ENABLED else 'UIT'} (activatie {CONFIG.TRAILING_ACTIVATION_R:.1f}R, afstand {CONFIG.TRAILING_ATR_MULT:.1f}x ATR(1H), stap {CONFIG.TRAILING_STOP_MIN_STEP_PCT*100:.2f}%)")
     print(f"  SMC-RETEST   : buffer {CONFIG.SMC_RETEST_BUFFER_PCT*100:.1f}% (zone aangeraakt of genaderd)")
     print(f"  PARTIAL-TP   : TP1 @ {CONFIG.PARTIAL_TP_LEVEL_1*100:.0f}% van TP-afstand, TP2 @ {CONFIG.PARTIAL_TP_LEVEL_2*100:.0f}% (verschillende niveaus)")
-    print(f"  MODE-GATE    : TRADING_MODE={TRADING_MODE_REQUESTED}, ALLOW_LIVE={ALLOW_LIVE_ENV} -> start in {'LIVE' if live_mode_permitted() else 'PAPER'} (paper-periode eerst)")
+    print(f"  MODE-GATE    : TRADING_MODE={TRADING_MODE_REQUESTED}, ALLOW_LIVE={ALLOW_LIVE_ENV}, OKX_SIMULATED={OKX_SIMULATED} -> start in {startup_mode}")
     print(f"  Signaal      : UT Bot BUY/SELL-crossing + SMC-zone-retest + WaveTrend-kleur + bullish/bearish candle + 4H Stochastic %K/%D-richting, alleen gesloten bars")
     print(f"  COOLDOWN     : {CONFIG.COOLDOWN_SEC}s na close")
     print(f"  PARTIAL-TP   : {'AAN - ' + CONFIG.partial_tp_summary() if CONFIG.PARTIAL_TP_ENABLED else 'UIT'}")
