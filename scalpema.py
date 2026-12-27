@@ -391,12 +391,12 @@ RECONCILE_EMPTY_CONFIRM = int(_env_clean("RECONCILE_EMPTY_CONFIRM", "3"))
 
 class Config:
     def __init__(self):
-        self.BASE_COINS = ["ETH", "AAVE", "APE", "SOL", "ADA", "AVAX", "XRP", "LINK"]
+        self.BASE_COINS = ["ETH", "AAVE", "SOL", "ADA", "AVAX", "XRP", "LINK"]
         self.QUOTE = "USD"
         self.WS_SYMBOLS = {c: f"{c}-USD_UM_XPERP" for c in self.BASE_COINS}
         self.REST_SYMBOLS = {c: [] for c in self.BASE_COINS}
         self.PRICE_DECIMALS = {
-            "BTC": 2, "ETH": 2, "AAVE": 2, "APE": 3,
+            "BTC": 2, "ETH": 2, "AAVE": 2,
             "SOL": 2, "ADA": 4, "AVAX": 2, "XRP": 4, "LINK": 2,
         }
 
@@ -462,13 +462,12 @@ class Config:
         self._tick_sizes: Dict[str, float] = {}
 
         self.TICK_SIZES = {
-            "BTC": 0.1, "ETH": 0.01, "AAVE": 0.01, "APE": 0.001,
+            "BTC": 0.1, "ETH": 0.01, "AAVE": 0.01,
             "SOL": 0.01, "ADA": 0.0001, "AVAX": 0.01, "XRP": 0.0001, "LINK": 0.01,
         }
 
         self.SLIPPAGE_ETH = 0.0010
         self.SLIPPAGE_AAVE = 0.0025
-        self.SLIPPAGE_APE = 0.0035
         self.SLIPPAGE_SOL = 0.0020
         self.SLIPPAGE_ADA = 0.0025
         self.SLIPPAGE_AVAX = 0.0020
@@ -550,7 +549,7 @@ class Config:
     def slippage_map(self):
         return {
             "ETH": self.SLIPPAGE_ETH, "AAVE": self.SLIPPAGE_AAVE,
-            "APE": self.SLIPPAGE_APE, "SOL": self.SLIPPAGE_SOL,
+            "SOL": self.SLIPPAGE_SOL,
             "ADA": self.SLIPPAGE_ADA, "AVAX": self.SLIPPAGE_AVAX,
             "XRP": self.SLIPPAGE_XRP, "LINK": self.SLIPPAGE_LINK,
         }
@@ -597,7 +596,7 @@ class Config:
         if c in self._dynamic_contract_sizes:
             return self._dynamic_contract_sizes[c]
         fallback = {
-            "ETH": 0.01, "AAVE": 0.1, "APE": 10.0, "SOL": 1.0,
+            "ETH": 0.01, "AAVE": 0.1, "SOL": 1.0,
             "ADA": 100.0, "AVAX": 1.0, "XRP": 100.0, "LINK": 1.0,
         }
         return fallback.get(c, 1.0)
@@ -926,7 +925,7 @@ class DynamicSlippage:
             "Accept": "application/json",
         })
         self._reference_notional = {
-            "ETH": 200.0, "AAVE": 100.0, "APE": 100.0,
+            "ETH": 200.0, "AAVE": 100.0,
             "SOL": 100.0, "ADA": 100.0, "AVAX": 100.0, "XRP": 100.0, "LINK": 100.0,
         }
         self._symbol_resolver = None
