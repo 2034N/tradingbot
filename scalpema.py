@@ -929,6 +929,13 @@ class DynamicSlippage:
             "ETH": 200.0, "AAVE": 100.0, "APE": 100.0,
             "SOL": 100.0, "ADA": 100.0, "AVAX": 100.0, "XRP": 100.0, "LINK": 100.0,
         }
+        self._symbol_resolver = None
+
+    def set_symbol_resolver(self, resolver):
+        """Resolver coin -> geldig OKX instrument-ID (met X-Perps-suffix).
+        Zonder resolver wordt CONFIG.rest_symbol gebruikt, dat bij OKX niet
+        bestaat en daarom altijd op statische slippage terugviel."""
+        self._symbol_resolver = resolver
 
     def get_slippage(self, coin: str) -> float:
         coin = coin.upper()
@@ -956,6 +963,11 @@ class DynamicSlippage:
 
     def _fetch_dynamic(self, coin: str) -> Optional[float]:
         inst = CONFIG.rest_symbol(coin)
+        if self._symbol_resolver is not None:
+            try:
+                inst = self._symbol_resolver(coin) or inst
+            except Exception:
+                pass
         depth = max(1, min(int(CONFIG.DYN_SLIPPAGE_BOOK_DEPTH), 20))
         url = f"{CONFIG.OKX_REST}/api/v5/market/books"
         params = {"instId": inst, "sz": str(depth)}
@@ -3281,6 +3293,7 @@ class TradingBot:
     def __init__(self, config):
         self.cfg = config
         self.ex = make_exchange()
+        DYN_SLIPPAGE.set_symbol_resolver(self.ex.get_xperp_instid)
         self.running = False
         # v189 FIX 4: default PAPER; LIVE alleen bij expliciete dubbele
         # env-goedkeuring (TRADING_MODE=LIVE én ALLOW_LIVE=true).
@@ -5635,6 +5648,7 @@ class TradingBot:
             "reconcile_report": reconcile,
             "entry_config": {
                 "exchange": f"OKX X-Perps - regio {OKX_REGION}",
+                "dyn_slippage_enabled": self.cfg.DYN_SLIPPAGE_ENABLED,
                 "timezone": "Europe/Amsterdam",
                 "quote": self.cfg.QUOTE,
                 "mode": "X-PERPS (FUTURES) - 5m scalping - max 10x",
