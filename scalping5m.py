@@ -32,6 +32,35 @@ def ripster_ema_clouds(df: pd.DataFrame, short_length: int = 100, long_length: i
     }
 
 
+def _cyclic_bands(values: np.ndarray, cycle: int) -> Tuple[np.ndarray, np.ndarray]:
+    memory = max(2, int(cycle) * 2)
+    low_band = np.full(len(values), np.nan, dtype=float)
+    high_band = np.full(len(values), np.nan, dtype=float)
+    for index in range(memory - 1, len(values)):
+        window = values[index - memory + 1:index + 1]
+        window = window[np.isfinite(window)]
+        if len(window) != memory:
+            continue
+        low = float(np.min(window))
+        high = float(np.max(window))
+        if high <= low:
+            low_band[index] = low
+            high_band[index] = high
+            continue
+        step = (high - low) / 100.0
+        for steps in range(101):
+            test_value = low + step * steps
+            if np.count_nonzero(window < test_value) / memory >= 0.10:
+                low_band[index] = test_value
+                break
+        for steps in range(101):
+            test_value = high - step * steps
+            if np.count_nonzero(window >= test_value) / memory >= 0.10:
+                high_band[index] = test_value
+                break
+    return low_band, high_band
+
+
 def rsi_cyclic_smoothed(df: pd.DataFrame, dominant_cycle_length: int = 34) -> Dict[str, pd.Series]:
     cycle = max(10, int(dominant_cycle_length))
     rsi_length = max(2, cycle // 2)
@@ -44,32 +73,28 @@ def rsi_cyclic_smoothed(df: pd.DataFrame, dominant_cycle_length: int = 34) -> Di
     relative_strength = average_gain / average_loss.replace(0.0, np.nan)
     rsi = 100.0 - 100.0 / (1.0 + relative_strength)
     rsi = rsi.mask((average_loss == 0.0) & (average_gain > 0.0), 100.0)
-    rsi = rsi.mask((average_loss == 0.0) & (average_gain == 0.0), 50.0)
+    rsi = rsi.mask((average_loss > 0.0) & (average_gain == 0.0), 0.0)
 
     rsi_values = rsi.to_numpy(dtype=float)
-    cyclic_values = np.full(len(rsi_values), np.nan, dtype=float)
+    cyclic_values = np.zeros(len(rsi_values), dtype=float)
     for index in range(len(rsi_values)):
         current = rsi_values[index]
         if not np.isfinite(current):
+            cyclic_values[index] = cyclic_values[index - 1] if index else 0.0
             continue
-        if index < 4 or not np.isfinite(cyclic_values[index - 1]):
-            cyclic_values[index] = current
-        else:
-            previous_rsi = rsi_values[index - 4]
-            if not np.isfinite(previous_rsi):
-                cyclic_values[index] = current
-            else:
-                cyclic_values[index] = (2.0 / 11.0) * (2.0 * current - previous_rsi) + (9.0 / 11.0) * cyclic_values[index - 1]
+        previous_rsi = rsi_values[index - 4] if index >= 4 else current
+        if not np.isfinite(previous_rsi):
+            previous_rsi = current
+        previous_cyclic = cyclic_values[index - 1] if index else 0.0
+        cyclic_values[index] = (2.0 / 11.0) * (2.0 * current - previous_rsi) + (9.0 / 11.0) * previous_cyclic
 
+    low_band, high_band = _cyclic_bands(cyclic_values, cycle)
     cyclic = pd.Series(cyclic_values, index=df.index)
-    band_window = max(20, cycle * 2)
-    low_band = cyclic.rolling(band_window, min_periods=band_window).quantile(0.10)
-    high_band = cyclic.rolling(band_window, min_periods=band_window).quantile(0.90)
     return {
         "rsi": rsi,
         "cyclic": cyclic,
-        "low_band": low_band,
-        "high_band": high_band,
+        "low_band": pd.Series(low_band, index=df.index),
+        "high_band": pd.Series(high_band, index=df.index),
         "dominant_cycle_length": cycle,
     }
 
@@ -95,26 +120,70 @@ def rsi_entry_signals(
     trend: pd.Series,
     cycle_length: int = 34,
 ) -> Tuple[pd.Series, pd.Series]:
-    cycle = max(10, int(cycle_length))
-    oversold = (cyclic < 30.0).rolling(cycle, min_periods=1).max().fillna(False).astype(bool)
-    overbought = (cyclic > 70.0).rolling(cycle, min_periods=1).max().fillna(False).astype(bool)
-    low_cross = ((cyclic >= low_band) & (cyclic.shift(1) < low_band.shift(1))).fillna(False).astype(bool)
-    high_cross = ((cyclic <= high_band) & (cyclic.shift(1) > high_band.shift(1))).fillna(False).astype(bool)
-    low_cross_recent = low_cross.rolling(cycle, min_periods=1).max().fillna(False).astype(bool)
-    high_cross_recent = high_cross.rolling(cycle, min_periods=1).max().fillna(False).astype(bool)
+    size = len(df)
+    buy = np.zeros(size, dtype=bool)
+    sell = np.zeros(size, dtype=bool)
+    cyclic_values = cyclic.to_numpy(dtype=float)
+    low_values = low_band.to_numpy(dtype=float)
+    high_values = high_band.to_numpy(dtype=float)
+    trend_values = trend.to_numpy(dtype=int)
+    open_values = df["open"].to_numpy(dtype=float)
+    close_values = df["close"].to_numpy(dtype=float)
+    long_armed = False
+    long_ready = False
+    short_armed = False
+    short_ready = False
 
-    long_ready = oversold & low_cross_recent & (cyclic >= 30.0) & (cyclic >= low_band)
-    short_ready = overbought & high_cross_recent & (cyclic <= 70.0) & (cyclic <= high_band)
-    long_ready_start = long_ready & ~long_ready.shift(1, fill_value=False)
-    short_ready_start = short_ready & ~short_ready.shift(1, fill_value=False)
-    cross_above_30 = (cyclic >= 30.0) & (cyclic.shift(1) < 30.0)
-    cross_below_70 = (cyclic <= 70.0) & (cyclic.shift(1) > 70.0)
-    bullish_candle = df["close"].astype(float) > df["open"].astype(float)
-    bearish_candle = df["close"].astype(float) < df["open"].astype(float)
+    for index in range(size):
+        current = cyclic_values[index]
+        low = low_values[index]
+        high = high_values[index]
+        if not all(np.isfinite(value) for value in (current, low, high)):
+            continue
+        previous = cyclic_values[index - 1] if index else current
+        previous_low = low_values[index - 1] if index else low
+        previous_high = high_values[index - 1] if index else high
+        low_cross = current >= low and previous < previous_low
+        high_cross = current <= high and previous > previous_high
+        above_30 = current >= 30.0
+        below_70 = current <= 70.0
+        cross_above_30 = above_30 and previous < 30.0
+        cross_below_70 = below_70 and previous > 70.0
+        direction = int(trend_values[index])
 
-    buy = long_ready & bullish_candle & (trend == 1) & (long_ready_start | low_cross | cross_above_30)
-    sell = short_ready & bearish_candle & (trend == -1) & (short_ready_start | high_cross | cross_below_70)
-    return pd.Series(buy.to_numpy(dtype=bool), index=df.index), pd.Series(sell.to_numpy(dtype=bool), index=df.index)
+        if direction != 1:
+            long_armed = False
+            long_ready = False
+        if direction != -1:
+            short_armed = False
+            short_ready = False
+        if current < 30.0:
+            long_armed = True
+            short_ready = False
+        if current > 70.0:
+            short_armed = True
+            long_ready = False
+        if long_ready and (current < 30.0 or current < low or direction != 1):
+            long_ready = False
+        if short_ready and (current > 70.0 or current > high or direction != -1):
+            short_ready = False
+        if long_armed and above_30 and current >= low and (low_cross or cross_above_30 or long_ready):
+            long_ready = True
+        if short_armed and below_70 and current <= high and (high_cross or cross_below_70 or short_ready):
+            short_ready = True
+
+        bullish = close_values[index] > open_values[index]
+        bearish = close_values[index] < open_values[index]
+        if long_ready and direction == 1 and bullish:
+            buy[index] = True
+            long_armed = False
+            long_ready = False
+        if short_ready and direction == -1 and bearish:
+            sell[index] = True
+            short_armed = False
+            short_ready = False
+
+    return pd.Series(buy, index=df.index), pd.Series(sell, index=df.index)
 
 
 def _quantize(value: float, tick_size: float, direction: str, is_stop: bool) -> float:
@@ -167,7 +236,6 @@ def analyse_scalping_5m(df: Optional[pd.DataFrame], coin: Optional[str] = None, 
 
         price = float(df["close"].iloc[eval_index])
         open_price = float(df["open"].iloc[eval_index])
-        close_price = float(df["close"].iloc[eval_index])
         trend_now = int(trend.iloc[eval_index])
         cyclic_now = float(rsi_data["cyclic"].iloc[eval_index])
         low_band_now = float(rsi_data["low_band"].iloc[eval_index])
@@ -175,10 +243,8 @@ def analyse_scalping_5m(df: Optional[pd.DataFrame], coin: Optional[str] = None, 
         atr_now = float(atr_data["atr"].iloc[eval_index])
         tick_size = float(config.get_tick_size(coin)) if config is not None and hasattr(config, "get_tick_size") else 0.0
 
-        long_sl_raw = float(atr_data["long_sl"].iloc[eval_index])
-        short_sl_raw = float(atr_data["short_sl"].iloc[eval_index])
-        long_sl = _quantize(long_sl_raw, tick_size, "LONG", True)
-        short_sl = _quantize(short_sl_raw, tick_size, "SHORT", True)
+        long_sl = _quantize(float(atr_data["long_sl"].iloc[eval_index]), tick_size, "LONG", True)
+        short_sl = _quantize(float(atr_data["short_sl"].iloc[eval_index]), tick_size, "SHORT", True)
         long_risk = price - long_sl
         short_risk = short_sl - price
         long_tp = _quantize(price + risk_reward * long_risk, tick_size, "LONG", False) if long_risk > 0 else float("nan")
@@ -187,26 +253,23 @@ def analyse_scalping_5m(df: Optional[pd.DataFrame], coin: Optional[str] = None, 
         signal_bar_from_end = len(df) - 1 - eval_index
         long_signal = bool(buy_signals.iloc[eval_index])
         short_signal = bool(sell_signals.iloc[eval_index])
-        long_valid = bool(long_signal and trend_now == 1 and close_price > open_price and long_risk > 0 and np.isfinite(long_tp) and long_tp > price)
-        short_valid = bool(short_signal and trend_now == -1 and close_price < open_price and short_risk > 0 and np.isfinite(short_tp) and short_tp < price)
+        long_valid = bool(long_signal and trend_now == 1 and price > open_price and long_risk > 0 and np.isfinite(long_tp) and long_tp > price)
+        short_valid = bool(short_signal and trend_now == -1 and price < open_price and short_risk > 0 and np.isfinite(short_tp) and short_tp < price)
 
-        combined_stop = atr_data["long_sl"].where(trend == 1, atr_data["short_sl"])
-        result = {
+        return {
             "ok": True,
             "coin": coin,
             "price": price,
             "eval_index": eval_index,
             "signal_bar_from_end": signal_bar_from_end,
+            "signal_ts": str(df.index[eval_index]),
             "ema_short": short_ema,
             "ema_long": long_ema,
-            "ema_fast": short_ema,
-            "ema_slow": long_ema,
             "ema_cloud_top": cloud["cloud_top"],
             "ema_cloud_bottom": cloud["cloud_bottom"],
             "ema_trend": trend_now,
             "ema_bullish": trend_now == 1,
             "ema_bearish": trend_now == -1,
-            "ema_trend_series": trend,
             "rsi": rsi_data["rsi"],
             "rsi_cyclic": rsi_data["cyclic"],
             "rsi_signal": rsi_data["cyclic"],
@@ -219,8 +282,11 @@ def analyse_scalping_5m(df: Optional[pd.DataFrame], coin: Optional[str] = None, 
             "rsi_overbought": cyclic_now > 70.0,
             "buy_signals": buy_signals,
             "sell_signals": sell_signals,
+            "long_signal": long_signal,
+            "short_signal": short_signal,
             "atr_series": atr_data["atr"],
             "atr_value": atr_now,
+            "atr": atr_now,
             "atr_long_sl": atr_data["long_sl"],
             "atr_short_sl": atr_data["short_sl"],
             "atr_sl_long_now": long_sl,
@@ -241,87 +307,12 @@ def analyse_scalping_5m(df: Optional[pd.DataFrame], coin: Optional[str] = None, 
             "short_tp_ref": short_tp if short_valid else None,
             "long_sl_source": "ATR_STOP_LOSS_FINDER_LONG" if long_valid else None,
             "short_sl_source": "ATR_STOP_LOSS_FINDER_SHORT" if short_valid else None,
-            "long_sl_too_far_pct": None,
-            "short_sl_too_far_pct": None,
             "long_tp_dist_pct": (long_tp - price) / price * 100.0 if long_valid else None,
             "short_tp_dist_pct": (price - short_tp) / price * 100.0 if short_valid else None,
-            "long_tp_capped": False,
-            "short_tp_capped": False,
-            "long_tp_cap_reason": None,
-            "short_tp_cap_reason": None,
-            "long_setup_consumed": False,
-            "short_setup_consumed": False,
-            "long_tp_reached": False,
-            "short_tp_reached": False,
-            "long_pullback_ok": bool(long_signal),
-            "short_pullback_ok": bool(short_signal),
-            "utbot_stop": float(combined_stop.iloc[eval_index]),
-            "utbot_stop_series": combined_stop,
-            "utbot_is_long_series": trend == 1,
-            "utbot_pos_series": trend,
-            "utbot_buy_series": buy_signals,
-            "utbot_sell_series": sell_signals,
-            "utbot_is_long": trend_now == 1,
-            "utbot_sig_seen_long": long_signal,
-            "utbot_sig_seen_short": short_signal,
-            "utbot_sig_bar_long": signal_bar_from_end if long_signal else None,
-            "utbot_sig_bar_short": signal_bar_from_end if short_signal else None,
-            "utbot_sig_age_long": 0 if long_signal else None,
-            "utbot_sig_age_short": 0 if short_signal else None,
-            "utbot_sig_ts_long": str(df.index[eval_index]) if long_signal else None,
-            "utbot_sig_ts_short": str(df.index[eval_index]) if short_signal else None,
-            "long_on_time": long_valid,
-            "short_on_time": short_valid,
-            "wt_long_ok": trend_now == 1,
-            "wt_short_ok": trend_now == -1,
-            "wt_bull": trend_now == 1,
-            "wt_bear": trend_now == -1,
-            "wt1_now": cyclic_now,
-            "wt2_now": low_band_now,
-            "wt1_series": rsi_data["cyclic"],
-            "wt2_series": rsi_data["low_band"],
-            "wt_overbought_series": rsi_data["cyclic"] > 70.0,
-            "wt_oversold_series": rsi_data["cyclic"] < 30.0,
-            "htf_trend": {
-                "available": True,
-                "direction": trend_now,
-                "sto_k": cyclic_now,
-                "sto_d": low_band_now,
-                "price": price,
-                "timestamp": str(df.index[eval_index]),
-            },
-            "htf_available": True,
-            "htf_direction": trend_now,
-            "htf_sto_k": cyclic_now,
-            "htf_sto_d": low_band_now,
-            "htf_4h_price": price,
-            "htf_4h_ts": str(df.index[eval_index]),
-            "htf_long_ok": trend_now == 1,
-            "htf_short_ok": trend_now == -1,
-            "zones_all": [],
-            "zones_count": 0,
-            "zones_count_all": 0,
-            "entry_long_zone": None,
-            "entry_short_zone": None,
-            "opposite_supply": None,
-            "opposite_demand": None,
-            "nearest_zone_buy_pct": 0.0,
-            "smc_diag": {},
-            "ob_diag": {},
-            "swing_sl_long": None,
-            "swing_sl_short": None,
-            "swing_age_long": None,
-            "swing_age_short": None,
-            "pullback_low_long": None,
-            "pullback_high_short": None,
-            "is_range": False,
-            "range_info": {},
-            "effective_tp_level_2": float(getattr(config, "PARTIAL_TP_LEVEL_2", 0.75)),
-            "atr": atr_now,
             "high_series": df["high"],
             "low_series": df["low"],
             "strategy": "5m Ripster EMA Clouds 100/200 + RSI Cyclic Smoothed 34 + Average True Range Stop-Loss Finder 14/1.5",
+            "risk_reward": risk_reward,
         }
-        return result
     except Exception as exc:
         return {"ok": False, "error": f"5m analyse fout: {exc}"}

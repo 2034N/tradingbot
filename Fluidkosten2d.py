@@ -90,7 +90,7 @@ import threading
 import traceback
 import warnings
 from datetime import datetime, timezone, timedelta
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict
 from typing import Optional, List, Dict, Tuple, Any
 from urllib.parse import urlencode
 
@@ -100,7 +100,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle, FancyArrowPatch
+from matplotlib.patches import Rectangle
 
 try:
     from zoneinfo import ZoneInfo
@@ -228,385 +228,145 @@ class NetworkLogDedup:
 NET_DEDUP = NetworkLogDedup()
 
 
-# =====================================================================
-# CONFIG
-# =====================================================================
 def _env_clean(name: str, default: str = "") -> str:
-    v = os.getenv(name, default)
-    if v is None:
+    value = os.getenv(name, default)
+    if value is None:
         return default
-    return v.strip()
+    return value.strip()
 
 
 def _env_strip_quotes(name: str, default: str = "") -> str:
-    v = _env_clean(name, default)
-    if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
-        v = v[1:-1]
-    return v.strip()
+    value = _env_clean(name, default)
+    if len(value) >= 2 and ((value[0] == '"' and value[-1] == '"') or (value[0] == "'" and value[-1] == "'")):
+        value = value[1:-1]
+    return value.strip()
 
 
-# v186: parser voor per-coin risico-overrides: "AVAX=0.01,ETH=0.005"
 def _parse_per_coin_risk_overrides() -> Dict[str, float]:
     raw = _env_clean("RISK_PER_TRADE_PCT_PER_COIN", "")
-    out: Dict[str, float] = {}
+    result: Dict[str, float] = {}
     for part in raw.split(","):
         part = part.strip()
         if not part or "=" not in part:
             continue
-        coin, _, val = part.partition("=")
+        coin, _, raw_value = part.partition("=")
         try:
-            pct = float(val.strip())
+            percentage = float(raw_value.strip())
         except ValueError:
             log.warning(f"RISK_PER_TRADE_PCT_PER_COIN: invalide waarde '{part}' overgeslagen")
             continue
-        if 0 < pct <= 0.05:
-            out[coin.strip().upper()] = pct
+        if 0 < percentage <= 0.05:
+            result[coin.strip().upper()] = percentage
         else:
             log.warning(f"RISK_PER_TRADE_PCT_PER_COIN: '{part}' buiten 0-5% - overgeslagen")
-    return out
+    return result
 
 
-OKX_API_KEY        = _env_strip_quotes("OKX_API_KEY", "")
-OKX_API_SECRET     = _env_strip_quotes("OKX_API_SECRET", "")
+OKX_API_KEY = _env_strip_quotes("OKX_API_KEY", "")
+OKX_API_SECRET = _env_strip_quotes("OKX_API_SECRET", "")
 OKX_API_PASSPHRASE = _env_strip_quotes("OKX_API_PASSPHRASE", "")
-OKX_REGION         = _env_clean("OKX_REGION", "EEA").upper()
-OKX_SIMULATED      = _env_clean("OKX_SIMULATED", "0")
-
+OKX_REGION = _env_clean("OKX_REGION", "EEA").upper()
+OKX_SIMULATED = _env_clean("OKX_SIMULATED", "0")
 USE_WEBSOCKET = _env_clean("USE_WEBSOCKET", "True").lower() == "true"
-STATE_FILE    = _env_clean("STATE_FILE", "bot_state_stdfn.json")
-
+STATE_FILE = _env_clean("STATE_FILE", "bot_state_stdfn.json")
 PAPER_START_USDC = float(_env_clean("PAPER_START_USDC", "150"))
-
-ALLOW_LIVE_SHORT   = _env_clean("ALLOW_LIVE_SHORT", "True").lower() == "true"
-ALLOW_LIVE_MARGIN  = _env_clean("ALLOW_LIVE_MARGIN", "True").lower() == "true"
-# v186: 0.5% per trade zodat MAX_POSITIONS=3 samen maximaal 1,5% van de
-# 3% dagstop gebruikt (was 1% -> 3 trades fout = dagstop).
+ALLOW_LIVE_SHORT = _env_clean("ALLOW_LIVE_SHORT", "True").lower() == "true"
+ALLOW_LIVE_MARGIN = _env_clean("ALLOW_LIVE_MARGIN", "True").lower() == "true"
 RISK_PER_TRADE_PCT = float(_env_clean("RISK_PER_TRADE_PCT", "0.005"))
 MAX_OPEN_POSITIONS = int(_env_clean("MAX_OPEN_POSITIONS", "3"))
-DAILY_STOP_LOSS    = float(_env_clean("DAILY_STOP_LOSS", "0.03"))
-DEFAULT_LEVERAGE   = int(_env_clean("DEFAULT_LEVERAGE", "2"))
-MAX_LEVERAGE_HARD  = int(_env_clean("MAX_LEVERAGE_HARD", "10"))
-
-PARTIAL_TP_ENABLED     = _env_clean("PARTIAL_TP_ENABLED", "True").lower() == "true"
-PARTIAL_TP_FRACTION_1  = float(_env_clean("PARTIAL_TP_FRACTION_1", "0.50"))
-PARTIAL_TP_FRACTION_2  = float(_env_clean("PARTIAL_TP_FRACTION_2", "0.25"))
-# v193: TP1 en TP2 liggen op 50% resp. 75% van de TP-afstand (1.5R):
-# TP1 = 0.75R (50% van de positie), TP2 = 1.125R (25%), TP3 = 1.5R (rest).
-# v195: TP1 en TP2 liggen op 50% resp. 75% van de TP-afstand (2R):
-# TP1 = 1.0R (50% van de positie), TP2 = 1.5R (25%), TP3 = 2.0R (rest).
-PARTIAL_TP_LEVEL_1     = float(_env_clean("PARTIAL_TP_LEVEL_1", "0.5"))
-PARTIAL_TP_LEVEL_2     = float(_env_clean("PARTIAL_TP_LEVEL_2", "0.75"))
-
+DAILY_STOP_LOSS = float(_env_clean("DAILY_STOP_LOSS", "0.03"))
+DEFAULT_LEVERAGE = int(_env_clean("DEFAULT_LEVERAGE", "2"))
+MAX_LEVERAGE_HARD = int(_env_clean("MAX_LEVERAGE_HARD", "10"))
+PARTIAL_TP_ENABLED = _env_clean("PARTIAL_TP_ENABLED", "True").lower() == "true"
+PARTIAL_TP_FRACTION_1 = float(_env_clean("PARTIAL_TP_FRACTION_1", "0.50"))
+PARTIAL_TP_FRACTION_2 = float(_env_clean("PARTIAL_TP_FRACTION_2", "0.25"))
+PARTIAL_TP_LEVEL_1 = float(_env_clean("PARTIAL_TP_LEVEL_1", "0.5"))
+PARTIAL_TP_LEVEL_2 = float(_env_clean("PARTIAL_TP_LEVEL_2", "0.75"))
 MIN_PARTIAL_SPLIT_SIZE = max(1, int(_env_clean("MIN_PARTIAL_SPLIT_SIZE", "4")))
-
-# v174: dwingende TP-cap tegen de tegenoverliggende 30M-zone.
-TP_ZONE_CAP_ENABLED = _env_clean("TP_ZONE_CAP_ENABLED", "False").lower() == "true"   # v184: UIT - TP = 2,5R recht uit de strategie
-
-# v196: break-even-SL met kostenbuffer (LOS van TP1)
-BE_SL_AFTER_TP1_ENABLED      = _env_clean("BE_SL_AFTER_TP1_ENABLED", "True").lower() == "true"
-BE_SL_EXTRA_BUFFER_PCT_ENV   = float(_env_clean("BE_SL_EXTRA_BUFFER_PCT", "0"))
-BE_SL_INCLUDE_PROFIT_MARGIN  = _env_clean("BE_SL_INCLUDE_PROFIT_MARGIN", "True").lower() == "true"
-BE_SL_MAX_ATTEMPTS           = int(_env_clean("BE_SL_MAX_ATTEMPTS", "5"))
-
-# v196: BE volledig LOS van TP1. De BE-prijs komt uit compute_breakeven_sl
-# (entry + roundtrip fees/slippage + kleine winstmarge); de trigger eist
-# dat de prijs VOORBIJ die BE-prijs staat met een buffer van
-# max(ATR_MULT x ATR(1H), MIN_R x R), zodat de BE-SL nooit direct bij de
-# minste pullback afschiet. TP1 is geen voorwaarde meer (BE_TRIGGER_
-# BEFORE_TP1 blijft alleen voor backwards-compatibiliteit; de trigger is
-# nu altijd actief).
-BE_TRIGGER_BEFORE_TP1        = _env_clean("BE_TRIGGER_BEFORE_TP1", "True").lower() == "true"
-BE_TRIGGER_ATR_MULT          = float(_env_clean("BE_TRIGGER_ATR_MULT", "0.5"))
-BE_TRIGGER_MIN_R             = float(_env_clean("BE_TRIGGER_MIN_R", "0.3"))
-
-# v189 FIX 2: trailing stop op 1H-schaal i.p.v. vaste %-waardes die voor
-# 1H-bars te krap waren (0,4%/0,3% is binnen 1 bar bereikt en dan direct
-# uitgetrapt):
-#   - Activatie: pas na TRAILING_ACTIVATION_R * risico (default 1,0R)
-#   - Afstand:   TRAILING_ATR_MULT x ATR(14) op de 1H (default 1,0x),
-#                per coin adaptief; fallback = de SL-afstand bij entry.
-TRAILING_STOP_ENABLED         = _env_clean("TRAILING_STOP_ENABLED", "True").lower() == "true"
-TRAILING_ACTIVATION_R         = float(_env_clean("TRAILING_ACTIVATION_R", "1.0"))
-TRAILING_ATR_MULT             = float(_env_clean("TRAILING_ATR_MULT", "1.0"))
-TRAILING_STOP_MIN_STEP_PCT    = float(_env_clean("TRAILING_STOP_MIN_STEP_PCT", "0.0005"))
-
+BE_SL_AFTER_TP1_ENABLED = _env_clean("BE_SL_AFTER_TP1_ENABLED", "True").lower() == "true"
+BE_SL_EXTRA_BUFFER_PCT_ENV = float(_env_clean("BE_SL_EXTRA_BUFFER_PCT", "0"))
+BE_SL_INCLUDE_PROFIT_MARGIN = _env_clean("BE_SL_INCLUDE_PROFIT_MARGIN", "True").lower() == "true"
+BE_SL_MAX_ATTEMPTS = int(_env_clean("BE_SL_MAX_ATTEMPTS", "5"))
+BE_TRIGGER_BEFORE_TP1 = _env_clean("BE_TRIGGER_BEFORE_TP1", "True").lower() == "true"
+BE_TRIGGER_ATR_MULT = float(_env_clean("BE_TRIGGER_ATR_MULT", "0.5"))
+BE_TRIGGER_MIN_R = float(_env_clean("BE_TRIGGER_MIN_R", "0.3"))
+TRAILING_STOP_ENABLED = _env_clean("TRAILING_STOP_ENABLED", "True").lower() == "true"
+TRAILING_ACTIVATION_R = float(_env_clean("TRAILING_ACTIVATION_R", "1.0"))
+TRAILING_ATR_MULT = float(_env_clean("TRAILING_ATR_MULT", "1.0"))
+TRAILING_STOP_MIN_STEP_PCT = float(_env_clean("TRAILING_STOP_MIN_STEP_PCT", "0.0005"))
 RESET_DAILY_STOP_ON_START = _env_clean("RESET_DAILY_STOP_ON_START", "True").lower() == "true"
-
-COOLDOWN_SEC = int(_env_clean("COOLDOWN_SEC", "300"))  # v197: 5 minuten na close (was 3600)
-# v198: entry-signature verloopt na deze tijd (0 = geen TTL, blokkeert dan
-# oneindig zolang de signaal-bar-signature gelijk blijft)
+COOLDOWN_SEC = int(_env_clean("COOLDOWN_SEC", "300"))
 ENTRY_SIGNATURE_TTL_SEC = max(0, int(_env_clean("ENTRY_SIGNATURE_TTL_SEC", "43200")))
-SETUP_MAX_AGE_BARS = int(_env_clean("SETUP_MAX_AGE_BARS", "12"))  # v194: verruimd (was 8)
-
-# v182: bevestigingsbar -> entry na minstens ENTRY_BAR_MIN gesloten bars na
-# de UT Bot-signaalbar. v195: default 0 (agressief: entry op dezelfde bar
-# als het signaal; was 1).
-ENTRY_BAR_MIN = int(_env_clean("ENTRY_BAR_MIN", "0"))
-ENTRY_BAR_MAX = int(_env_clean("ENTRY_BAR_MAX", "0"))  # alleen de gesloten signaalcandle
-# v188: GF-touch-exit verwijderd (legacy v183); exits lopen uitsluitend via
-# TP/SL, partial-TP, BE-SL en trailing stop.
-
-# v186: signaal-evaluatie op de laatste GESLOTEN bar (iloc[-2]) i.p.v. de
-# vormende bar (iloc[-1]). Voorkomt flikkerende signalen binnen 1 candle.
 ENTRY_SIGNAL_CLOSED_BAR = _env_clean("ENTRY_SIGNAL_CLOSED_BAR", "True").lower() == "true"
-
-# v186: realistische maintenance margin voor compute_liq_price (OKX: ~0,4-1%).
 LIQ_MMR_PCT = float(_env_clean("LIQ_MMR_PCT", "0.008"))
-
 CORRELATION_MAX_SAME_DIRECTION = int(_env_clean("CORRELATION_MAX_SAME_DIRECTION", "3"))
-ONLY_ONE_DIRECTION_AT_A_TIME   = _env_clean("ONLY_ONE_DIRECTION_AT_A_TIME", "False").lower() == "true"
-
+ONLY_ONE_DIRECTION_AT_A_TIME = _env_clean("ONLY_ONE_DIRECTION_AT_A_TIME", "False").lower() == "true"
 FEE_RATE_ENV = float(_env_clean("FEE_RATE", "0.0002"))
 MIN_NET_PROFIT_PCT_ENV = float(_env_clean("MIN_NET_PROFIT_PCT", "0.0005"))
-TP_ZONE_SLACK_PCT_ENV = float(_env_clean("TP_ZONE_SLACK_PCT", "0.025"))
-# v196: TP = 1.5R volgens de FluidTrades-strategie (risico-rendement
-# 1:1.5); de TP-ladder loopt over de TP-afstand:
-# TP1 = 50% van de TP-afstand = 0.75R (50% positie), TP2 = 75% =
-# 1.125R (25%), TP3 = 100% = 1.5R (vaste TP, rest 25%).
 RISK_REWARD_ENV = float(_env_clean("RISK_REWARD", "1.5"))
-
-# v188: swing-SL (pivot-detectie voor de SL) - behouden
-SWING_SL_LOOKBACK = int(_env_clean("SWING_SL_LOOKBACK", "5"))
-
-DYN_SLIPPAGE_ENABLED       = _env_clean("DYN_SLIPPAGE_ENABLED", "True").lower() == "true"
-DYN_SLIPPAGE_BOOK_DEPTH    = int(_env_clean("DYN_SLIPPAGE_BOOK_DEPTH", "5"))
-DYN_SLIPPAGE_TTL_SEC       = int(_env_clean("DYN_SLIPPAGE_TTL_SEC", "60"))
-DYN_SLIPPAGE_MIN_PCT       = float(_env_clean("DYN_SLIPPAGE_MIN_PCT", "0.0001"))
-DYN_SLIPPAGE_MAX_PCT       = float(_env_clean("DYN_SLIPPAGE_MAX_PCT", "0.0050"))
-DYN_SLIPPAGE_SAFETY_MULT   = float(_env_clean("DYN_SLIPPAGE_SAFETY_MULT", "1.5"))
-
+DYN_SLIPPAGE_ENABLED = _env_clean("DYN_SLIPPAGE_ENABLED", "True").lower() == "true"
+DYN_SLIPPAGE_BOOK_DEPTH = int(_env_clean("DYN_SLIPPAGE_BOOK_DEPTH", "5"))
+DYN_SLIPPAGE_TTL_SEC = int(_env_clean("DYN_SLIPPAGE_TTL_SEC", "60"))
+DYN_SLIPPAGE_MIN_PCT = float(_env_clean("DYN_SLIPPAGE_MIN_PCT", "0.0001"))
+DYN_SLIPPAGE_MAX_PCT = float(_env_clean("DYN_SLIPPAGE_MAX_PCT", "0.0050"))
+DYN_SLIPPAGE_SAFETY_MULT = float(_env_clean("DYN_SLIPPAGE_SAFETY_MULT", "1.5"))
 MARGIN_MODE_DEFAULT = _env_clean("MARGIN_MODE", "isolated").lower()
-MARGIN_LEVERAGE_DEFAULT = DEFAULT_LEVERAGE
-MARGIN_LEVERAGE_MAX = MAX_LEVERAGE_HARD
-
 RECONCILE_ON_STARTUP = _env_clean("RECONCILE_ON_STARTUP", "True").lower() == "true"
 ADOPT_ORPHANS = _env_clean("ADOPT_ORPHANS", "True").lower() == "true"
 CLEANUP_DANGLING_ALGO = _env_clean("CLEANUP_DANGLING_ALGO", "True").lower() == "true"
-# v175: aantal opeenvolgende GESLAAGDE lege posities-fetches voordat een
-# lokaal-alleen positie als extern wordt gesloten (beschermt tegen timeouts)
 RECONCILE_EMPTY_CONFIRM = int(_env_clean("RECONCILE_EMPTY_CONFIRM", "3"))
-
-# INDICATORS - v195 FLUIDTRADES SMC LITE + UT BOT ALERTS + WAVETREND
-#   FluidTrades-strategie (TXT): FluidTrades - SMC Lite (Pmgjiv) voor
-#   de supply/demand-zones, UT Bot Alerts (Key Value 2, ATR Period 1)
-#   als entry-trigger en de Enhanced Wave Trend Oscillator (10/21)
-#   als signaalfilter. Supertrend en MACD zijn volledig verwijderd.
-# =====================================================================
-
-# --- UT Bot Alerts (QuantNomad) - entry-trigger ------------------------
-# Key Value = gevoeligheid (strategie: 2), ATR Period (strategie: 1):
-UTBOT_KEY_VALUE       = float(_env_clean("UTBOT_KEY_VALUE", "2.0"))
-UTBOT_ATR_PERIOD      = int(_env_clean("UTBOT_ATR_PERIOD", "1"))
-# Zoekvenster (bars) voor een fris UT Bot BUY/SELL-signaal:
-UTBOT_SIGNAL_LOOKBACK = int(_env_clean("UTBOT_SIGNAL_LOOKBACK", "14"))
-
-# --- Enhanced Wave Trend Oscillator (Eli Cobra) - signaalfilter --------
-# Defaults zoals in de strategie (tabblad Inputs ongewijzigd):
-WT_CHANNEL_LEN        = int(_env_clean("WT_CHANNEL_LEN", "10"))
-WT_AVG_LEN            = int(_env_clean("WT_AVG_LEN", "21"))
-WT_SIGNAL_LEN         = int(_env_clean("WT_SIGNAL_LEN", "4"))
-WT_OB_LEVEL           = float(_env_clean("WT_OB_LEVEL", "60.0"))
-WT_OS_LEVEL           = float(_env_clean("WT_OS_LEVEL", "-60.0"))
-
-# v201: 4H Stochastic-filter (vervangt 4H EMA50)
-# %K Length = 7, %K Smoothing = 3, %D Smoothing = 3
-HTF_STO_K_LEN   = int(_env_clean("HTF_STO_K_LEN", "7"))
-HTF_STO_K_SMOOTH = int(_env_clean("HTF_STO_K_SMOOTH", "3"))
-HTF_STO_D_SMOOTH = int(_env_clean("HTF_STO_D_SMOOTH", "3"))
-HTF_TREND_TF = "4H"
-
-# --- FluidTrades - SMC Lite (Pmgjiv) zone-engine ----------------------
-SMC_SWING_LEN         = int(_env_clean("SMC_SWING_LEN", "3"))    # v194: losser (was 10)
-SMC_HIST_KEEP         = int(_env_clean("SMC_HIST_KEEP", "20"))
-SMC_BOX_WIDTH         = float(_env_clean("SMC_BOX_WIDTH", "10.0"))  # v195: strategie = Box Width 10
-SMC_ATR_LEN           = int(_env_clean("SMC_ATR_LEN", "50"))
-SMC_OVERLAP_ATR_MULT  = float(_env_clean("SMC_OVERLAP_ATR_MULT", "1.0"))  # v194: losser (was 2.0)
-SMC_RETEST_BUFFER_PCT = float(_env_clean("SMC_RETEST_BUFFER_PCT", "0.008"))  # v194: losser (was 0.005)
-SMC_SIGNAL_ENABLED    = _env_clean("SMC_SIGNAL_ENABLED", "True").lower() == "true"
-
-# --- SMC zone-SL (primair) ---------------------------------------------
-# Buffer onder de demand-zone / boven de supply-zone, in ticks:
-# v202: default verhoogd van 1 naar 4 ticks zodat wicks de SL niet
-# automatisch raken (user request: 3-5 ticks).
-ZONE_SL_BUFFER_TICKS  = int(_env_clean("ZONE_SL_BUFFER_TICKS", "4"))
-# Min-afstandsregel: SL nooit dichter dan SL_ZONE_ATR_MIN_MULT x ATR(14)
-# op de 1H bij de entry (anders naar buiten geschoven):
-SL_ZONE_ATR_MIN_MULT  = float(_env_clean("SL_ZONE_ATR_MIN_MULT", "0.3"))
-# Max-afstandscap: risk/price > SL_ABS_MAX_DISTANCE_PCT -> geen trade
-# (afgedwongen in analyse_entry_1h EN nogmaals in _open_position):
-SL_ABS_MAX_DISTANCE_PCT_ENV = float(_env_clean("SL_ABS_MAX_DISTANCE_PCT", "0.25"))
-# v199: netto-verwachtingscheck bij entry - skip als de TP1-afstand
-# kleiner is dan TP1_MIN_ROUNDTRIP_MULT x de roundtrip-kosten
-# (fees + slippage). TP1-afstand = PARTIAL_TP_LEVEL_1 x TP-afstand.
-# v203: default verhoogd van 1.5 naar 2.5 (harde entry-gate: TP1 moet de
-# kosten ruimschoots verslaan). Dit is een SKIP-GATE, geen SL-verplaatsing.
-TP1_MIN_ROUNDTRIP_MULT_ENV = float(_env_clean("TP1_MIN_ROUNDTRIP_MULT", "2.5"))
-# v203: absolute minimum SL-afstand als fraction van de prijs (0.6%).
-# De SL mag alleen NAAR BUITEN geschoven worden (verder van de entry),
-# nooit naar binnen. De zone-SL blijft dwingend onder de demand-zone
-# (LONG) / boven de supply-zone (SHORT).
-SL_ABS_MIN_DISTANCE_PCT_ENV = float(_env_clean("SL_ABS_MIN_DISTANCE_PCT", "0.006"))
-
-# =====================================================================
-# v202: RANGE-DETECTIE + TP3 ZONE-CAP + RANGE-REGIME TP-AANPASSING
-# =====================================================================
-# Range-detectie: wanneer ATR(% van prijs) en/of de prijsbeweging over
-# de laatste N bars onder een drempel ligt, wordt de markt als "range"
-# beschouwd. In range-regime:
-#   - Geen nieuwe entries (optioneel filter)
-#   - PARTIAL_TP_LEVEL_2 wordt dichter bij TP1 gelegd (meer cash-out)
-# TP3 zone-cap: bij LONG entry moet TP3 onder de supply-zone liggen,
-# bij SHORT entry moet TP3 boven de demand-zone liggen.
-# =====================================================================
-
-# Range-detectie filter (UIT default - alleen TP-aanpassing actief)
-RANGE_DETECTION_ENABLED = _env_clean("RANGE_DETECTION_ENABLED", "False").lower() == "true"
-# ATR als % van prijs: onder deze waarde is de markt "range"
-RANGE_ATR_PCT_THRESHOLD = float(_env_clean("RANGE_ATR_PCT_THRESHOLD", "0.008"))
-# Prijsbeweging over RANGE_LOOKBACK bars als %: onder deze waarde "range"
-RANGE_PRICE_CHANGE_PCT_THRESHOLD = float(_env_clean("RANGE_PRICE_CHANGE_PCT_THRESHOLD", "0.015"))
-RANGE_LOOKBACK_BARS = int(_env_clean("RANGE_LOOKBACK_BARS", "14"))
-# In range-regime: PARTIAL_TP_LEVEL_2 oversrijven met deze waarde
-# (dichter bij TP1 = 0.5, voor meer cash-out)
-RANGE_REGIME_TP_LEVEL_2 = float(_env_clean("RANGE_REGIME_TP_LEVEL_2", "0.60"))
-# TP3 zone-cap inschakelen (dwingend)
-TP3_ZONE_CAP_ENABLED = _env_clean("TP3_ZONE_CAP_ENABLED", "True").lower() == "true"
 
 
 class Config:
     def __init__(self):
         self.BASE_COINS = ["ETH", "AAVE", "APE", "SOL", "ADA", "AVAX", "XRP", "LINK"]
         self.QUOTE = "USD"
-        self.WS_SYMBOLS = {c: f"{c}-USD_UM_XPERP" for c in self.BASE_COINS}
-        self.REST_SYMBOLS = {c: [] for c in self.BASE_COINS}
+        self.WS_SYMBOLS = {coin: f"{coin}-USD_UM_XPERP" for coin in self.BASE_COINS}
+        self.REST_SYMBOLS = {coin: [] for coin in self.BASE_COINS}
         self.PRICE_DECIMALS = {
             "BTC": 2, "ETH": 2, "AAVE": 2, "APE": 3,
             "SOL": 2, "ADA": 4, "AVAX": 2, "XRP": 4, "LINK": 2,
         }
-
         self.AUTO_TRADE_DEFAULT = True
         self.TF = "5m"
-
-        # v195: FluidTrades-strategie - SMC Lite + UT Bot Alerts + WaveTrend
-        # UT Bot Alerts (strategie: Key Value 2, ATR Period 1):
-        self.HTF_STO_K_LEN = max(2, HTF_STO_K_LEN)
-        self.HTF_STO_K_SMOOTH = max(1, HTF_STO_K_SMOOTH)
-        self.HTF_STO_D_SMOOTH = max(1, HTF_STO_D_SMOOTH)
-        self.HTF_TREND_TF = HTF_TREND_TF
         self.RIPSTER_SHORT_EMA = max(2, int(_env_clean("RIPSTER_SHORT_EMA", "100")))
         self.RIPSTER_LONG_EMA = max(self.RIPSTER_SHORT_EMA + 1, int(_env_clean("RIPSTER_LONG_EMA", "200")))
         self.RSI_DOMINANT_CYCLE_LENGTH = max(10, int(_env_clean("RSI_DOMINANT_CYCLE_LENGTH", "34")))
         self.ATR_SL_LENGTH = max(1, int(_env_clean("ATR_SL_LENGTH", "14")))
         self.ATR_SL_MULTIPLIER = max(0.1, float(_env_clean("ATR_SL_MULTIPLIER", "1.5")))
-        self.UTBOT_KEY_VALUE = max(0.1, UTBOT_KEY_VALUE)
-        self.UTBOT_ATR_PERIOD = max(1, UTBOT_ATR_PERIOD)
-        self.UTBOT_SIGNAL_LOOKBACK = max(2, UTBOT_SIGNAL_LOOKBACK)
-        # Enhanced Wave Trend Oscillator (strategie: defaults 10/21):
-        self.WT_CHANNEL_LEN = max(2, WT_CHANNEL_LEN)
-        self.WT_AVG_LEN = max(2, WT_AVG_LEN)
-        self.WT_SIGNAL_LEN = max(1, WT_SIGNAL_LEN)
-        self.WT_OB_LEVEL = WT_OB_LEVEL
-        self.WT_OS_LEVEL = WT_OS_LEVEL
-        # FluidTrades - SMC Lite (Pmgjiv) zone-engine:
-        self.SMC_SWING_LEN = max(2, min(50, SMC_SWING_LEN))
-        self.SMC_HIST_KEEP = max(2, min(50, SMC_HIST_KEEP))
-        self.SMC_BOX_WIDTH = max(1.0, min(10.0, SMC_BOX_WIDTH))
-        self.SMC_ATR_LEN = max(5, SMC_ATR_LEN)
-        self.SMC_OVERLAP_ATR_MULT = max(0.0, SMC_OVERLAP_ATR_MULT)
-        self.SMC_RETEST_BUFFER_PCT = max(0.0, SMC_RETEST_BUFFER_PCT)
-        self.SMC_SIGNAL_ENABLED = SMC_SIGNAL_ENABLED
-        # SMC zone-SL (primair) - buffer, min-afstand en max-cap:
-        self.ZONE_SL_BUFFER_TICKS = max(0, ZONE_SL_BUFFER_TICKS)
-        self.SL_ZONE_ATR_MIN_MULT = max(0.0, SL_ZONE_ATR_MIN_MULT)
-        self.SL_ABS_MAX_DISTANCE_PCT = float(np.clip(SL_ABS_MAX_DISTANCE_PCT_ENV, 0.01, 1.0))
-        # v199: netto-verwachtingscheck (TP1-afstand vs roundtrip-kosten)
-        # v203: default 2.5x (harde entry-gate)
-        self.TP1_MIN_ROUNDTRIP_MULT = max(0.0, TP1_MIN_ROUNDTRIP_MULT_ENV)
-        # v203: absolute minimum SL-afstand (% van prijs), push-only-outwards
-        self.SL_ABS_MIN_DISTANCE_PCT = float(np.clip(SL_ABS_MIN_DISTANCE_PCT_ENV, 0.0, 0.05))
-
-        # v202: range-detectie + TP3 zone-cap + range-regime TP
-        self.RANGE_DETECTION_ENABLED = RANGE_DETECTION_ENABLED
-        self.RANGE_ATR_PCT_THRESHOLD = max(0.0, RANGE_ATR_PCT_THRESHOLD)
-        self.RANGE_PRICE_CHANGE_PCT_THRESHOLD = max(0.0, RANGE_PRICE_CHANGE_PCT_THRESHOLD)
-        self.RANGE_LOOKBACK_BARS = max(2, RANGE_LOOKBACK_BARS)
-        self.TP3_ZONE_CAP_ENABLED = TP3_ZONE_CAP_ENABLED
-
-        self.SETUP_MAX_AGE_BARS = max(1, SETUP_MAX_AGE_BARS)
-        self.ENTRY_BAR_MIN = max(0, ENTRY_BAR_MIN)
-        self.ENTRY_BAR_MAX = max(self.ENTRY_BAR_MIN, ENTRY_BAR_MAX)
-        # v172: entry-venster ENTRY_BAR_MIN..ENTRY_BAR_MAX configureerbaar
-
-
-
-
-        self.SWING_SL_LOOKBACK = max(2, SWING_SL_LOOKBACK)
-
-
-        self.PARTIAL_TP_ENABLED    = PARTIAL_TP_ENABLED
+        self.PARTIAL_TP_ENABLED = PARTIAL_TP_ENABLED
         self.PARTIAL_TP_FRACTION_1 = float(np.clip(PARTIAL_TP_FRACTION_1, 0.0, 0.9))
-        self.PARTIAL_TP_FRACTION_2 = float(np.clip(PARTIAL_TP_FRACTION_2, 0.0,
-                                                   1.0 - self.PARTIAL_TP_FRACTION_1))
-        self.PARTIAL_TP_LEVEL_1    = float(np.clip(PARTIAL_TP_LEVEL_1, 0.01, 0.99))
-        # v196: TP1 = 50% van de TP-afstand (0.75R bij RR=1.5) ->
-        # cap 0.999 van de TP-afstand
-        self.PARTIAL_TP_LEVEL_2    = float(np.clip(PARTIAL_TP_LEVEL_2,
-                                                   self.PARTIAL_TP_LEVEL_1 + 0.0001, 0.999))
-        self.RANGE_REGIME_TP_LEVEL_2 = float(np.clip(RANGE_REGIME_TP_LEVEL_2,
-                                              self.PARTIAL_TP_LEVEL_1 + 0.0001, 0.999))
-
+        self.PARTIAL_TP_FRACTION_2 = float(np.clip(PARTIAL_TP_FRACTION_2, 0.0, 1.0 - self.PARTIAL_TP_FRACTION_1))
+        self.PARTIAL_TP_LEVEL_1 = float(np.clip(PARTIAL_TP_LEVEL_1, 0.01, 0.99))
+        self.PARTIAL_TP_LEVEL_2 = float(np.clip(PARTIAL_TP_LEVEL_2, self.PARTIAL_TP_LEVEL_1 + 0.0001, 0.999))
         self.RISK_PER_TRADE_PCT = RISK_PER_TRADE_PCT
-        # v186: per-coin overrides env-gestuurd ("AVAX=0.01,SOL=0.004"),
-        # default LEEG. De oude hardcoded AVAX=3%-override is verwijderd:
-        # die was groter dan de dagstop-relatie toestaat (typo/overblijfsel).
-        self.RISK_PER_TRADE_PCT_PER_COIN: Dict[str, float] = _parse_per_coin_risk_overrides()
-
+        self.RISK_PER_TRADE_PCT_PER_COIN = _parse_per_coin_risk_overrides()
         self.MAX_POSITIONS = MAX_OPEN_POSITIONS
         self.MAX_DAILY_LOSS_PCT = DAILY_STOP_LOSS
         self.MIN_EQUITY_USDC = 10.0
         self.RISK_REWARD = RISK_REWARD_ENV
         self.CORRELATION_MAX_SAME_DIRECTION = CORRELATION_MAX_SAME_DIRECTION
         self.ONLY_ONE_DIRECTION_AT_A_TIME = ONLY_ONE_DIRECTION_AT_A_TIME
-
-        # v193: ZONE_SL_BUFFER_TICKS / SL_ZONE_ATR_MIN_MULT /
-        # SL_ABS_MAX_DISTANCE_PCT zijn hierboven al geconfigureerd.
-
         self.FEE_RATE = FEE_RATE_ENV
         self.MIN_NET_PROFIT_PCT = MIN_NET_PROFIT_PCT_ENV
-        self.PROFIT_MARGIN_PCT  = 0.002
-
-        self.TP_ZONE_BUFFER_PCT = 0.001
-        self.TP_ZONE_MIN_DISTANCE_PCT = 0.002
-        self.TP_ALLOW_OUTSIDE_ZONE = False
-        self.TP_ZONE_SLACK_PCT = TP_ZONE_SLACK_PCT_ENV
-
-        # v174: dwingende TP-cap
-        self.TP_ZONE_CAP_ENABLED = TP_ZONE_CAP_ENABLED
-
-        # v196: break-even-SL met kostenbuffer (LOS van TP1)
+        self.PROFIT_MARGIN_PCT = 0.002
         self.BE_SL_AFTER_TP1_ENABLED = BE_SL_AFTER_TP1_ENABLED
         self.BE_SL_EXTRA_BUFFER_PCT = max(0.0, BE_SL_EXTRA_BUFFER_PCT_ENV)
         self.BE_SL_INCLUDE_PROFIT_MARGIN = BE_SL_INCLUDE_PROFIT_MARGIN
         self.BE_SL_MAX_ATTEMPTS = max(1, BE_SL_MAX_ATTEMPTS)
-        # v196: BE los van TP1 - trigger (BE-prijs + buffer) is altijd actief
         self.BE_TRIGGER_BEFORE_TP1 = BE_TRIGGER_BEFORE_TP1
-        self.BE_TRIGGER_ATR_MULT   = max(0.1, BE_TRIGGER_ATR_MULT)
-        self.BE_TRIGGER_MIN_R      = max(0.1, BE_TRIGGER_MIN_R)
-
-        # v189 FIX 2: trailing op 1H-schaal (R-activatie + ATR-afstand)
+        self.BE_TRIGGER_ATR_MULT = max(0.1, BE_TRIGGER_ATR_MULT)
+        self.BE_TRIGGER_MIN_R = max(0.1, BE_TRIGGER_MIN_R)
         self.TRAILING_STOP_ENABLED = TRAILING_STOP_ENABLED
         self.TRAILING_ACTIVATION_R = max(0.1, TRAILING_ACTIVATION_R)
         self.TRAILING_ATR_MULT = max(0.2, TRAILING_ATR_MULT)
         self.TRAILING_STOP_MIN_STEP_PCT = max(0.0, TRAILING_STOP_MIN_STEP_PCT)
-
         self._dynamic_contract_sizes: Dict[str, float] = {}
         self._tick_sizes: Dict[str, float] = {}
-
         self.TICK_SIZES = {
             "BTC": 0.1, "ETH": 0.01, "AAVE": 0.01, "APE": 0.001,
             "SOL": 0.01, "ADA": 0.0001, "AVAX": 0.01, "XRP": 0.0001, "LINK": 0.01,
         }
-
         self.SLIPPAGE_ETH = 0.0010
         self.SLIPPAGE_AAVE = 0.0025
         self.SLIPPAGE_APE = 0.0035
@@ -615,50 +375,35 @@ class Config:
         self.SLIPPAGE_AVAX = 0.0020
         self.SLIPPAGE_XRP = 0.0025
         self.SLIPPAGE_LINK = 0.0020
-
-        self.DYN_SLIPPAGE_ENABLED    = DYN_SLIPPAGE_ENABLED
+        self.DYN_SLIPPAGE_ENABLED = DYN_SLIPPAGE_ENABLED
         self.DYN_SLIPPAGE_BOOK_DEPTH = DYN_SLIPPAGE_BOOK_DEPTH
-        self.DYN_SLIPPAGE_TTL_SEC    = DYN_SLIPPAGE_TTL_SEC
-        self.DYN_SLIPPAGE_MIN_PCT    = DYN_SLIPPAGE_MIN_PCT
-        self.DYN_SLIPPAGE_MAX_PCT    = DYN_SLIPPAGE_MAX_PCT
+        self.DYN_SLIPPAGE_TTL_SEC = DYN_SLIPPAGE_TTL_SEC
+        self.DYN_SLIPPAGE_MIN_PCT = DYN_SLIPPAGE_MIN_PCT
+        self.DYN_SLIPPAGE_MAX_PCT = DYN_SLIPPAGE_MAX_PCT
         self.DYN_SLIPPAGE_SAFETY_MULT = DYN_SLIPPAGE_SAFETY_MULT
-
-
         self.COOLDOWN_SEC = max(0, COOLDOWN_SEC)
-
-        # v198: entry-signature wordt pas NA een geslaagde order gezet en
-        # verloopt na ENTRY_SIGNATURE_TTL_SEC (0 = geen verval).
         self.ENTRY_SIGNATURE_TTL_SEC = ENTRY_SIGNATURE_TTL_SEC
-
-        # v186: signaal op de gesloten bar + realistische liquidatie-MMR
         self.ENTRY_SIGNAL_CLOSED_BAR = ENTRY_SIGNAL_CLOSED_BAR
         self.LIQ_MMR = max(0.0005, LIQ_MMR_PCT)
-
-
         self.DASHBOARD_REFRESH_MS = 10000
         self.DASHBOARD_HOST = "127.0.0.1"
         self.DASHBOARD_PORT = int(_env_clean("DASHBOARD_PORT", "8071"))
         self.CHART_LOOKBACK_CANDLES = 100
-
         self.CHART_RENDER_TTL_SEC = 30
         self.CHART_REFRESH_SEC = 30
         self.CHART_MIN_RENDER_ROWS = 20
-
         self.LOOP_SLEEP = int(_env_clean("LOOP_SLEEP", "15"))
         self.FETCH_LIMIT = 300
         self.BALANCE_REFRESH_SEC = 15
-
         self.OHLC_TTL = {
             "1m": 30, "5m": 60, "15m": 120, "30m": 90,
             "1H": 300, "4H": 900, "12H": 1800, "1D": 3600,
         }
-
         self.MARGIN_MODE = MARGIN_MODE_DEFAULT if MARGIN_MODE_DEFAULT in ("isolated", "cross") else "isolated"
-        self.MARGIN_LEVERAGE_DEFAULT = max(1, min(MARGIN_LEVERAGE_MAX, MARGIN_LEVERAGE_DEFAULT))
-        self.MARGIN_LEVERAGE_MAX = MARGIN_LEVERAGE_MAX
+        self.MARGIN_LEVERAGE_DEFAULT = max(1, min(MAX_LEVERAGE_HARD, DEFAULT_LEVERAGE))
+        self.MARGIN_LEVERAGE_MAX = MAX_LEVERAGE_HARD
         self.ALLOW_LIVE_MARGIN = ALLOW_LIVE_MARGIN
-        self.LEVERAGE_PER_COIN = {c: self.MARGIN_LEVERAGE_DEFAULT for c in self.BASE_COINS}
-
+        self.LEVERAGE_PER_COIN = {coin: self.MARGIN_LEVERAGE_DEFAULT for coin in self.BASE_COINS}
         if OKX_REGION == "EEA":
             self.OKX_REST = "https://my.okx.com"
             self.OKX_REST_FALLBACK = "https://eea.okx.com"
@@ -674,9 +419,7 @@ class Config:
             self.OKX_REST_FALLBACK = "https://eea.okx.com"
             self.WS_PUBLIC_URL = "wss://ws.okx.com:8443/ws/v5/public"
             self.WS_PUBLIC_URL_FALLBACK = "wss://ws.eea.okx.com:8443/ws/v5/public"
-
         self.WS_RECONNECT_DELAY = 8
-
         self.ALLOW_LIVE_SHORT = ALLOW_LIVE_SHORT
         self.PAPER_START_USDC = PAPER_START_USDC
         self.SIMULATED = OKX_SIMULATED
@@ -684,7 +427,6 @@ class Config:
         self.ADOPT_ORPHANS = ADOPT_ORPHANS
         self.CLEANUP_DANGLING_ALGO = CLEANUP_DANGLING_ALGO
         self.RECONCILE_EMPTY_CONFIRM = max(2, RECONCILE_EMPTY_CONFIRM)
-
         self.RESET_DAILY_STOP_ON_START = RESET_DAILY_STOP_ON_START
 
     def slippage_map(self):
@@ -702,16 +444,16 @@ class Config:
         return self.WS_SYMBOLS.get(coin.upper(), f"{coin.upper()}-USD_UM_XPERP")
 
     def rest_symbols(self, coin):
-        v = self.REST_SYMBOLS.get(coin.upper())
-        if isinstance(v, str):
-            return [v]
-        if isinstance(v, list) and v:
-            return v
+        value = self.REST_SYMBOLS.get(coin.upper())
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, list) and value:
+            return value
         return [f"{coin.upper()}-USD_UM_XPERP"]
 
     def rest_symbol(self, coin):
-        syms = self.rest_symbols(coin)
-        return syms[0] if syms else f"{coin.upper()}-USD_UM_XPERP"
+        symbols = self.rest_symbols(coin)
+        return symbols[0] if symbols else f"{coin.upper()}-USD_UM_XPERP"
 
     def get_leverage(self, coin):
         return int(self.LEVERAGE_PER_COIN.get(coin.upper(), self.MARGIN_LEVERAGE_DEFAULT))
@@ -722,8 +464,7 @@ class Config:
         return lev
 
     def get_risk_pct(self, coin: str) -> float:
-        return float(self.RISK_PER_TRADE_PCT_PER_COIN.get(
-            coin.upper(), self.RISK_PER_TRADE_PCT))
+        return float(self.RISK_PER_TRADE_PCT_PER_COIN.get(coin.upper(), self.RISK_PER_TRADE_PCT))
 
     def set_dynamic_contract_size(self, coin: str, ct_val: float):
         self._dynamic_contract_sizes[coin.upper()] = float(ct_val)
@@ -733,20 +474,20 @@ class Config:
             self._tick_sizes[coin.upper()] = float(tick)
 
     def get_contract_size(self, coin):
-        c = coin.upper()
-        if c in self._dynamic_contract_sizes:
-            return self._dynamic_contract_sizes[c]
+        coin = coin.upper()
+        if coin in self._dynamic_contract_sizes:
+            return self._dynamic_contract_sizes[coin]
         fallback = {
             "ETH": 0.01, "AAVE": 0.1, "APE": 10.0, "SOL": 1.0,
             "ADA": 100.0, "AVAX": 1.0, "XRP": 100.0, "LINK": 1.0,
         }
-        return fallback.get(c, 1.0)
+        return fallback.get(coin, 1.0)
 
     def get_tick_size(self, coin):
-        c = coin.upper()
-        if c in self._tick_sizes:
-            return self._tick_sizes[c]
-        return self.TICK_SIZES.get(c, 0.01)
+        coin = coin.upper()
+        if coin in self._tick_sizes:
+            return self._tick_sizes[coin]
+        return self.TICK_SIZES.get(coin, 0.01)
 
     def partial_tp_summary(self) -> str:
         rest = max(0.0, 1.0 - self.PARTIAL_TP_FRACTION_1 - self.PARTIAL_TP_FRACTION_2)
@@ -935,8 +676,7 @@ def quantize_price(coin, price):
 # v203: DIRECTION-SAFE QUANTISERING (SL/TP)
 #   - SL quantiseren in de VEILIGE richting: LONG SL rond naar BENEDEN
 #     (blijft onder de entry), SHORT SL rond naar BOVEN (blijft boven de
-#     entry). Zo kan quantisatie de SL nooit naar binnen trekken en de
-#     0.6%-minimumregel of zone-grens schenden.
+#     entry). Zo kan quantisatie de SL/TP naar de veilige kant afronden.
 #   - TP quantiseren in de VEILIGE richting: LONG TP rond naar BOVEN
 #     (blijft boven de entry), SHORT TP rond naar BENEDEN (blijft onder
 #     de entry).
@@ -1308,494 +1048,10 @@ def atr_wilder(high, low, close, period=14):
 
 
 
-def htf_stochastic_direction(df_4h, k_len=None, k_smooth=None, d_smooth=None):
-    """v201: 4H Stochastic-momentumfilter (vervangt 4H EMA50-richting).
-
-    Instellingen (strategie): %K Length=7, %K Smoothing=3, %D Smoothing=3.
-      raw %K = (close - lowest_low(k_len)) / (highest_high(k_len) - lowest_low(k_len)) * 100
-      %K     = SMA(raw %K, k_smooth)
-      %D     = SMA(%K, d_smooth)
-    Signaal op de laatste GESLOTEN 4H-bar:
-      %K > %D -> direction = +1 (bullish momentum, LONG toegestaan)
-      %K < %D -> direction = -1 (bearish momentum, SHORT toegestaan)
-      %K = %D -> direction =  0 (neutraal, geen entry)
-    """
-    result = {
-        "available": False,
-        "direction": 0,
-        "sto_k": None,
-        "sto_d": None,
-        "price": None,
-        "timestamp": None,
-        "reason": "4H data missing",
-    }
-    if df_4h is None:
-        return result
-    try:
-        k_len = max(2, int(k_len or CONFIG.HTF_STO_K_LEN))
-        k_smooth = max(1, int(k_smooth or CONFIG.HTF_STO_K_SMOOTH))
-        d_smooth = max(1, int(d_smooth or CONFIG.HTF_STO_D_SMOOTH))
-        eval_offset = 2 if CONFIG.ENTRY_SIGNAL_CLOSED_BAR else 1
-        min_bars = k_len + k_smooth + d_smooth + eval_offset + 1
-        if len(df_4h) < min_bars:
-            result["reason"] = f"te weinig 4H bars voor stochastic (need {min_bars})"
-            return result
-        high = df_4h["high"].astype(float)
-        low = df_4h["low"].astype(float)
-        close = df_4h["close"].astype(float)
-        lowest = low.rolling(window=k_len, min_periods=k_len).min()
-        highest = high.rolling(window=k_len, min_periods=k_len).max()
-        denom = (highest - lowest).replace(0, np.nan)
-        raw_k = (close - lowest) / denom * 100.0
-        k_series = raw_k.rolling(window=k_smooth, min_periods=k_smooth).mean()
-        d_series = k_series.rolling(window=d_smooth, min_periods=d_smooth).mean()
-        k_current = float(k_series.iloc[-eval_offset])
-        d_current = float(d_series.iloc[-eval_offset])
-        price = float(close.iloc[-eval_offset])
-        if not all(np.isfinite(v) for v in (k_current, d_current, price)):
-            result["reason"] = "ongeldige 4H stochastic-waarden"
-            return result
-        direction = 1 if k_current > d_current else (-1 if k_current < d_current else 0)
-        result.update({
-            "available": True,
-            "direction": direction,
-            "sto_k": k_current,
-            "sto_d": d_current,
-            "price": price,
-            "timestamp": str(df_4h.index[-eval_offset]),
-            "reason": "ok" if direction else "neutral (%K = %D)",
-        })
-    except Exception as exc:
-        result["reason"] = f"4H stochastic fout: {exc}"
-    return result
-
-
-# =====================================================================
-# v202: RANGE-DETECTIE
-# =====================================================================
-def detect_range_regime(df, atr_value=None):
-    """Detecteert of de markt in een range zit (lage volatiliteit).
-
-    Een range wordt 検出 wanneer:
-      1) ATR(14) / prijs < RANGE_ATR_PCT_THRESHOLD, OF
-      2) |close[-1] - close[-RANGE_LOOKBACK_BARS]| / close[-RANGE_LOOKBACK_BARS]
-         < RANGE_PRICE_CHANGE_PCT_THRESHOLD
-
-    Retourneert dict met:
-      is_range: bool
-      atr_pct: float
-      price_change_pct: float
-      reason: str
-    """
-    result = {
-        "is_range": False,
-        "atr_pct": None,
-        "price_change_pct": None,
-        "reason": "onvoldoende data",
-    }
-    if df is None or len(df) < max(20, CONFIG.RANGE_LOOKBACK_BARS + 2):
-        return result
-    try:
-        close = df["close"].astype(float)
-        price = float(close.iloc[-1])
-        if price <= 0:
-            result["reason"] = "ongeldige prijs"
-            return result
-
-        # ATR %
-        atr_val = atr_value
-        if atr_val is None or not np.isfinite(atr_val) or atr_val <= 0:
-            atr_val = float(atr_wilder(df["high"], df["low"], df["close"], 14).iloc[-1])
-        atr_pct = atr_val / price if price > 0 else 0.0
-
-        # Prijsbeweging over lookback
-        lb = min(CONFIG.RANGE_LOOKBACK_BARS, len(close) - 1)
-        if lb >= 1:
-            old_price = float(close.iloc[-1 - lb])
-            price_change_pct = abs(price - old_price) / old_price if old_price > 0 else 0.0
-        else:
-            price_change_pct = 0.0
-
-        atr_low = atr_pct < CONFIG.RANGE_ATR_PCT_THRESHOLD
-        price_low = price_change_pct < CONFIG.RANGE_PRICE_CHANGE_PCT_THRESHOLD
-        is_range = bool(atr_low or price_low)
-
-        reasons = []
-        if atr_low:
-            reasons.append(f"ATR%={atr_pct*100:.3f}% < {CONFIG.RANGE_ATR_PCT_THRESHOLD*100:.3f}%")
-        if price_low:
-            reasons.append(f"prijsbeweging={price_change_pct*100:.3f}% < "
-                           f"{CONFIG.RANGE_PRICE_CHANGE_PCT_THRESHOLD*100:.3f}%")
-
-        result.update({
-            "is_range": is_range,
-            "atr_pct": atr_pct,
-            "price_change_pct": price_change_pct,
-            "reason": "; ".join(reasons) if reasons else "geen range",
-        })
-        return result
-    except Exception as exc:
-        result["reason"] = f"range-detectie fout: {exc}"
-        return result
-
-
-# =====================================================================
-# SL / TP
-# =====================================================================
-# =====================================================================
-
-
-class SMCLiteZone:
-    """Eén zone uit FluidTrades - SMC Lite (Pmgjiv).
-
-    Attribuut-namen zijn identiek aan de oude OBZone, zodat de chart-
-    en dashboardcode ongewijzigd blijven werken:
-      side ('bull' = DEMAND / 'bear' = SUPPLY), kind, top, bottom,
-      buy_pct, sell_pct, volume, bar_from_end, created_idx, violated.
-    Nieuw: poi (Point of Interest = midden van de zone) en pivot_idx
-    (absolute bar-index van de pivot waar de zone op gebaseerd is).
-    """
-
-    def __init__(self, side, top, bottom, poi, bar_from_end, created_idx,
-                 pivot_idx, volume=0.0, violated=False):
-        self.side = side
-        self.kind = "DEMAND" if side == "bull" else "SUPPLY"
-        self.top = float(top)
-        self.bottom = float(bottom)
-        self.poi = float(poi)
-        self.buy_pct = 50.0
-        self.sell_pct = 50.0
-        self.volume = float(volume)
-        self.bar_from_end = int(bar_from_end)
-        self.created_idx = int(created_idx)
-        self.pivot_idx = int(pivot_idx)
-        self.violated = bool(violated)
-        self.fresh = not self.violated
-
-
-# v193: per-coin SMC-diagnose (laatste smc_lite_zones_compute-call)
-_SMC_DIAG: Dict[str, Dict[str, Any]] = {}
-
-
-def utbot_compute(df, key_value=None, atr_period=None):
-    """UT Bot Alerts (QuantNomad-port) - ATR trailing stop + signalen.
-
-    Strategie-instellingen: Key Value = 2 (gevoeligheid),
-    ATR Period = 1.
-
-    Retourneert (stop_series, buy_series, sell_series, pos_series):
-      stop_series : de ATR-trailing-stop (onder (long) / boven (short)
-                    de prijs; groen = long, rood = short)
-      buy_series  : True op bars waar close boven de stop kruist (BUY)
-      sell_series : True op bars waar close onder de stop kruist (SELL)
-      pos_series  : +1 long / -1 short / 0 neutraal
-    """
-    kv = float(key_value if key_value is not None else UTBOT_KEY_VALUE)
-    ap = int(atr_period or UTBOT_ATR_PERIOD)
-    close = df["close"].astype(float)
-    c = close.values
-    atr = atr_wilder(df["high"], df["low"], df["close"], ap).values
-    n = len(c)
-    stop = np.full(n, np.nan)
-    pos = np.zeros(n)
-    buy = np.zeros(n, dtype=bool)
-    sell = np.zeros(n, dtype=bool)
-    for i in range(1, n):
-        if not np.isfinite(c[i]) or not np.isfinite(c[i - 1]):
-            continue
-        if np.isnan(atr[i]) or not np.isfinite(atr[i]) or atr[i] <= 0:
-            continue
-        nloss = kv * atr[i]
-        prev_stop = stop[i - 1]
-        if np.isnan(prev_stop):
-            stop[i] = c[i] - nloss if c[i] >= c[i - 1] else c[i] + nloss
-            continue
-        if c[i] > prev_stop and c[i - 1] > prev_stop:
-            stop[i] = max(prev_stop, c[i] - nloss)
-        elif c[i] < prev_stop and c[i - 1] < prev_stop:
-            stop[i] = min(prev_stop, c[i] + nloss)
-        elif c[i] > prev_stop:
-            stop[i] = c[i] - nloss
-        else:
-            stop[i] = c[i] + nloss
-        if c[i - 1] < prev_stop and c[i] > stop[i]:
-            buy[i] = True
-            pos[i] = 1.0
-        elif c[i - 1] > prev_stop and c[i] < stop[i]:
-            sell[i] = True
-            pos[i] = -1.0
-        else:
-            pos[i] = pos[i - 1]
-    idx = close.index
-    return (pd.Series(stop, index=idx), pd.Series(buy, index=idx),
-            pd.Series(sell, index=idx), pd.Series(pos, index=idx))
-
-
-def smc_lite_zones_compute(df, swing_len=None, hist_keep=None, box_width=None,
-                           atr_len=None, overlap_mult=None, coin=None):
-    """FluidTrades - SMC Lite (Pmgjiv) supply/demand-zones (1:1 port).
-
-    - PIVOT: een swing high/low is pas bevestigd na swing_len bars aan
-      elke kant (confirmatie = pivot_idx + swing_len). Bij een gelijke
-      confirmatie-bar gaat de high-pivot vóór de low-pivot (zoals het
-      origineel: ELSIF).
-    - GEOMETRIE:
-        supply: top = pivot-high,  bottom = top - ATR(atr_len)*box_width/10
-        demand: bottom = pivot-low, top = bottom + ATR(atr_len)*box_width/10
-        POI = (top + bottom) / 2
-      De ATR wordt genomen op de bar vóór de confirmatie-bar (atrV[1]
-      in het origineel).
-    - OVERLAP-FILTER: een nieuwe zone wordt geweigerd als zijn POI
-      binnen overlap_mult x ATR van de POI van een nog LEVENDE zone
-      (zelfde kant) ligt.
-    - BREAK (BOS): een zone sterft ALLEEN op een body-close door de
-      zone (close >= supply.top / close <= demand.bottom). Een wick
-      laat de zone staan.
-    - HISTKEEP: max hist_keep zones per kant; de oudste valt eerst weg.
-      Alleen levende zones blokkeren het overlap-filter.
-
-    Retourneert een lijst (nieuwste eerst) met SMCLiteZone-objecten.
-    """
-    swing_len = max(2, int(swing_len or SMC_SWING_LEN))
-    hist_keep = max(2, int(hist_keep or SMC_HIST_KEEP))
-    box_width = max(1.0, float(box_width if box_width is not None else SMC_BOX_WIDTH))
-    atr_len = max(5, int(atr_len or SMC_ATR_LEN))
-    overlap_mult = max(0.0, float(overlap_mult if overlap_mult is not None else SMC_OVERLAP_ATR_MULT))
-
-    h = df["high"].astype(float).values
-    l = df["low"].astype(float).values
-    c = df["close"].astype(float).values
-    v = (df["volume"].astype(float).values
-         if "volume" in df.columns else np.ones(len(c)))
-    n = len(c)
-
-    diag = {
-        "bars": int(n),
-        "pivots": 0,
-        "zones_raw": 0,
-        "rejected_overlap": 0,
-        "bos_killed": 0,
-        "alive": 0,
-        "kept_after_cap": 0,
-        "swing_len": int(swing_len),
-        "atr_len": int(atr_len),
-    }
-
-    warmup = atr_len + 2 * swing_len + 3
-    if n <= warmup + 2:
-        diag["error"] = f"te weinig data ({n} bars <= warmup {warmup})"
-        _SMC_DIAG[str(coin or "?").upper()] = diag
-        return []
-
-    atr = atr_wilder(df["high"], df["low"], df["close"], atr_len).values
-
-    # ---- 1) pivots bevestigen (chronologisch op confirmatie-bar) ----
-    pivots = []
-    for p in range(swing_len, n - swing_len):
-        confirm = p + swing_len
-        if confirm <= warmup:
-            continue
-        w_high = h[p - swing_len: p + swing_len + 1]
-        w_low = l[p - swing_len: p + swing_len + 1]
-        if not np.isfinite(w_high).all() or not np.isfinite(w_low).all():
-            continue
-        if h[p] >= w_high.max():
-            pivots.append((confirm, p, 1, float(h[p])))
-        elif l[p] <= w_low.min():
-            pivots.append((confirm, p, -1, float(l[p])))
-    diag["pivots"] = len(pivots)
-
-    # ---- 2) zones bouwen + BOS-kills in dezelfde chronologische pass --
-    supply: List[Dict[str, Any]] = []
-    demand: List[Dict[str, Any]] = []
-
-    def _kill_pass(zones, upto_bar):
-        """Body-close-breaks t/m upto_bar verwerken (close van die bar)."""
-        killed = 0
-        for z in zones:
-            if not z["on"]:
-                continue
-            start = max(z["x1"] + 1, z["checked"] + 1)
-            if start > upto_bar:
-                continue
-            seg = c[start: upto_bar + 1]
-            if len(seg) == 0:
-                continue
-            if z["side"] == "bear":
-                hit = np.nonzero(seg >= z["top"])[0]
-            else:
-                hit = np.nonzero(seg <= z["bottom"])[0]
-            if len(hit) > 0:
-                z["on"] = False
-                z["died_bar"] = start + int(hit[0])
-                killed += 1
-            else:
-                z["checked"] = upto_bar
-        return killed
-
-    for confirm, p, ptype, price in pivots:
-        # eerst de kills t/m de bar vóór de confirmatie-bar (close[1])
-        _kill_pass(supply, confirm - 1)
-        _kill_pass(demand, confirm - 1)
-
-        a_prev = float(atr[confirm - 1]) if confirm - 1 < len(atr) else 0.0
-        if not np.isfinite(a_prev) or a_prev <= 0.0:
-            continue
-        atr_buf = a_prev * box_width / 10.0
-        atr_thr = a_prev * overlap_mult
-
-        if ptype == 1:
-            top = price
-            bottom = top - atr_buf
-            mid = (top + bottom) / 2.0
-            ok = all(abs(mid - z["poi"]) > atr_thr
-                     for z in supply if z["on"])
-            if not ok:
-                diag["rejected_overlap"] += 1
-                continue
-            if len(supply) >= hist_keep:
-                supply.pop(0)
-            supply.append({"side": "bear", "top": top, "bottom": bottom,
-                           "poi": mid, "x1": p, "on": True,
-                           "checked": confirm - 1, "died_bar": None})
-        else:
-            bottom = price
-            top = bottom + atr_buf
-            mid = (top + bottom) / 2.0
-            ok = all(abs(mid - z["poi"]) > atr_thr
-                     for z in demand if z["on"])
-            if not ok:
-                diag["rejected_overlap"] += 1
-                continue
-            if len(demand) >= hist_keep:
-                demand.pop(0)
-            demand.append({"side": "bull", "top": top, "bottom": bottom,
-                           "poi": mid, "x1": p, "on": True,
-                           "checked": confirm - 1, "died_bar": None})
-
-    # resterende kills tot en met de laatste bar
-    diag["bos_killed"] = _kill_pass(supply, n - 1) + _kill_pass(demand, n - 1)
-
-    zones = []
-    for z in supply + demand:
-        diag["zones_raw"] += 1
-        zones.append(SMCLiteZone(
-            side=z["side"], top=z["top"], bottom=z["bottom"], poi=z["poi"],
-            bar_from_end=int(n - 1 - z["x1"]), created_idx=int(z["x1"]),
-            pivot_idx=int(z["x1"]),
-            volume=float(v[z["x1"]]) if np.isfinite(v[z["x1"]]) else 0.0,
-            violated=(not z["on"])))
-
-    # nieuwste eerst (bar_from_end oplopend), zoals de v190/v191-selectie
-    zones.sort(key=lambda z: z.bar_from_end)
-    diag["alive"] = sum(1 for z in zones if not z.violated)
-    diag["kept_after_cap"] = len(zones)
-
-    try:
-        _SMC_DIAG[str(coin or "?").upper()] = diag
-        if diag["alive"] == 0:
-            if "error" in diag:
-                _reason = diag["error"]
-            elif diag["pivots"] == 0:
-                _reason = "geen bevestigde pivots (warmup nog niet voorbij)"
-            elif diag["rejected_overlap"] > 0 and diag["bos_killed"] == 0:
-                _reason = (f"alle zones geweigerd door het overlap-filter "
-                           f"({diag['rejected_overlap']} rejects)")
-            elif diag["bos_killed"] > 0:
-                _reason = (f"alle {diag['bos_killed']} zones als BOS "
-                           f"(body-close) doorbroken")
-            else:
-                _reason = "onbekende reden"
-            log.info(f"[{coin or '?'}] SMC-diagnose: 0 actieve zones -> {_reason}")
-    except Exception:
-        pass
-    return zones
-
-
-def wavetrend_compute(df, channel_len=None, avg_len=None, signal_len=None):
-    """Enhanced Wave Trend Oscillator (Eli Cobra) - signaalfilter.
-
-    Strategie: tabblad Inputs op de defaults laten staan (Channel
-    Length 10, Average Length 21). De signaallijn is BLAUW (bullish)
-    zolang wt1 boven wt2 loopt en PAARS (bearish) zolang wt1 onder
-    wt2 loopt. De OB/OS-niveaus (+60 paars / -60 blauw punten) worden
-    meegeleverd voor het dashboard (alleen informatief).
-
-    Retourneert (wt1, wt2, ob_series, os_series).
-    """
-    n1 = int(channel_len or WT_CHANNEL_LEN)
-    n2 = int(avg_len or WT_AVG_LEN)
-    n_signal = int(signal_len or WT_SIGNAL_LEN)
-    hlc3 = (df["high"].astype(float) + df["low"].astype(float)
-            + df["close"].astype(float)) / 3.0
-    esa = ema(hlc3, n1)
-    d = ema((hlc3 - esa).abs(), n1)
-    ci = (hlc3 - esa) / (0.015 * d).replace(0.0, np.nan)
-    wt1 = ema(ci, n2)
-    wt2 = wt1.rolling(n_signal).mean()
-    ob = wt1 > WT_OB_LEVEL
-    os_ = wt1 < WT_OS_LEVEL
-    return wt1, wt2, ob, os_
-
-
-def swing_sl_level(df, direction, swing_len=5, max_bars=60):
-    """Meest recente bevestigde swing low (LONG) / swing high (SHORT).
-
-    Behouden uit v186 (wordt o.a. door de exit-logica gebruikt).
-    Strikte vergelijkingen (< / >): plateau-lows/highs tellen niet
-    dubbel. Retourneert (level, age_bars) of (None, None).
-    """
-    n = len(df)
-    if n < swing_len * 2 + 2:
-        return None, None
-    highs = df["high"].values.astype(float)
-    lows = df["low"].values.astype(float)
-    start = max(swing_len, n - 1 - int(max_bars))
-    if direction == "LONG":
-        for i in range(n - 1 - swing_len, start - 1, -1):
-            w = lows[i - swing_len: i + swing_len + 1]
-            if lows[i] < w.min():
-                return float(lows[i]), (n - 1 - i)
-        return float(np.min(lows[-swing_len * 2:])), None
-    else:
-        for i in range(n - 1 - swing_len, start - 1, -1):
-            w = highs[i - swing_len: i + swing_len + 1]
-            if highs[i] > w.max():
-                return float(highs[i]), (n - 1 - i)
-        return float(np.max(highs[-swing_len * 2:])), None
-
-
-# =====================================================================
-# ANALYSE ENTRY (5M)
-# =====================================================================
-def analyse_entry_5m(df, coin=None, df_4h=None):
+def analyse_entry_5m(df, coin=None):
     from scalping5m import analyse_scalping_5m
     return analyse_scalping_5m(df, coin=coin, config=CONFIG)
 
-
-# =====================================================================
-# SL (v184: swing-SL volgens BX Trender.pdf)
-# =====================================================================
-def compute_sl_swing(entry, direction, swing_level):
-    """SL onder het meest recente swing low (LONG) / boven het meest
-    recente swing high (SHORT). Retourneert (sl, source, fallback)."""
-    if entry <= 0 or swing_level is None or swing_level <= 0:
-        return None, "NO_SWING_LEVEL", None
-
-    if direction == "LONG":
-        if swing_level >= entry:
-            return None, "SL_ABOVE_ENTRY", None
-    else:
-        if swing_level <= entry:
-            return None, "SL_BELOW_ENTRY", None
-
-    if abs(entry - swing_level) / entry > CONFIG.SL_ABS_MAX_DISTANCE_PCT:
-        return None, "SL_TOO_FAR", None
-
-    # derde waarde dient als fallback-niveau voor handmatige orders
-    return swing_level, "SWING_SL", swing_level
-
-# =====================================================================
 
 def compute_tp_rr(entry, sl, direction, rr=1.5):
     if entry <= 0 or sl is None or sl <= 0:
@@ -1868,7 +1124,7 @@ def save_state(bot):
         with bot.lock:
             state = {
                 "saved_at": ams_now().isoformat(),
-                "version": "v195-fluidtrades-utbot-wavetrend",
+                "version": "v5m-ripster-rsi-cyclic-atr",
                 "paper_balance": bot.paper_balance,
                 "live_balance": bot.live_balance,
                 "mode": bot.mode,
@@ -1915,9 +1171,6 @@ class Position:
     sl_source: str
     rr: float
     entry_time: datetime
-    entry_zone_kind: str = ""
-    entry_zone_top: float = 0.0
-    entry_zone_bottom: float = 0.0
     current_price: float = 0.0
     unrealized_pnl: float = 0.0
     tp_source: str = ""
@@ -1943,7 +1196,6 @@ class Position:
     flip_age_at_entry: int = -1
     net_unrealized_pnl: float = 0.0
     reduce_only: bool = False
-    supertrend_line_at_entry: float = 0.0
     fictive_sl_at_entry: float = 0.0
     entry_ref_at_setup: float = 0.0
     signal_bar_offset: int = 0
@@ -1960,10 +1212,6 @@ class Position:
     be_sl_pending: bool = False             # v178: wacht op OKX-amend
     be_sl_waiting: bool = False             # v180: wacht tot prijs voorbij vloer zit
     be_sl_wait_reason: str = ""             # v180: reden waarom de BE-SL wacht
-    tp_capped: bool = False                 # v174
-    tp_cap_reason: str = ""                 # v174
-    is_range_at_entry: bool = False         # v202: range-regime bij entry
-    effective_tp_level_2: float = 0.0       # v202: effektief TP2 level (range-aanpassing)
     trailing_active: bool = False           # v179: trailing stop actief
     trailing_peak_price: float = 0.0        # v179: beste prijs sinds activatie
     trailing_sl_price: float = 0.0          # v179: laatst gezette trailing-SL
@@ -2016,7 +1264,6 @@ class ClosedTrade:
     fictive_sl_at_entry: float = 0.0
     entry_ref_at_setup: float = 0.0
     signal_bar_offset: int = 0
-    tp_capped: bool = False                 # v174
 
 
 # =====================================================================
@@ -2974,6 +2221,16 @@ def fetch_df_cached_multi(ex, coin, tf, limit=300):
 # =====================================================================
 # CHART RENDERER (matplotlib fallback)
 # =====================================================================
+def _chart_series(analysis, key, rows):
+    series = analysis.get(key) if isinstance(analysis, dict) else None
+    if series is None:
+        return None
+    try:
+        return series.tail(rows)
+    except Exception:
+        return None
+
+
 class ChartRenderer:
     def __init__(self):
         self._cache: Dict[str, Tuple[float, str]] = {}
@@ -2983,11 +2240,11 @@ class ChartRenderer:
 
     def _get_lock(self, coin: str) -> threading.RLock:
         with self._meta_lock:
-            lk = self._locks.get(coin)
-            if lk is None:
-                lk = threading.RLock()
-                self._locks[coin] = lk
-            return lk
+            lock = self._locks.get(coin)
+            if lock is None:
+                lock = threading.RLock()
+                self._locks[coin] = lock
+            return lock
 
     def invalidate(self, coin):
         with self._meta_lock:
@@ -2997,43 +2254,30 @@ class ChartRenderer:
         with self._meta_lock:
             return self._last_good.get(coin)
 
-    def get_png_base64(self, coin, df_1h, analysis, position=None,
-                       status_reason: str = "") -> str:
+    def get_png_base64(self, coin, df, analysis, position=None, status_reason: str = "") -> str:
         lock = self._get_lock(coin)
         with lock:
             now = time.time()
             with self._meta_lock:
                 hit = self._cache.get(coin)
-                if hit and (now - hit[0]) < CONFIG.CHART_RENDER_TTL_SEC:
+                if hit and now - hit[0] < CONFIG.CHART_RENDER_TTL_SEC:
                     return hit[1]
-
-            b64: Optional[str] = None
+            image = None
             try:
-                if df_1h is not None and len(df_1h) >= CONFIG.CHART_MIN_RENDER_ROWS:
-                    b64 = self._render(coin, df_1h, analysis or {}, position)
-            except Exception as e:
-                log.error(f"[chart] {coin}: render fout: {type(e).__name__}: {e}")
-                b64 = None
-
-            if not b64:
-                try:
-                    b64 = self._render_placeholder(coin, df_1h, analysis, position,
-                                                   status_reason or "geen live render")
-                except Exception as e:
-                    log.error(f"[chart] {coin}: placeholder fout: {type(e).__name__}: {e}")
-                    b64 = None
-
+                if df is not None and len(df) >= CONFIG.CHART_MIN_RENDER_ROWS:
+                    image = self._render(coin, df, analysis or {}, position)
+            except Exception as exc:
+                log.error(f"[chart] {coin}: render fout: {type(exc).__name__}: {exc}")
+            if not image:
+                image = self._render_placeholder(coin, status_reason or "geen live render")
             with self._meta_lock:
-                if b64:
-                    self._cache[coin] = (now, b64)
-                    self._last_good[coin] = b64
-                    return b64
+                if image:
+                    self._cache[coin] = (now, image)
+                    self._last_good[coin] = image
+                    return image
                 if coin in self._last_good:
                     return self._last_good[coin]
-            try:
-                return self._render_minimal(coin)
-            except Exception:
-                return "data:image/png;base64,"
+            return self._render_minimal(coin)
 
     def _render_minimal(self, coin: str) -> str:
         with _MPL_LOCK:
@@ -3041,424 +2285,102 @@ class ChartRenderer:
             try:
                 fig.patch.set_facecolor("#0a0a1a")
                 ax.set_facecolor("#0a0a1a")
-                ax.text(0.5, 0.55, f"{coin}", color="#00ff88",
-                        fontsize=26, ha="center", va="center", fontweight="bold")
-                ax.text(0.5, 0.28, "chart initialiseren...", color="#88ddff",
-                        fontsize=12, ha="center", va="center")
-                ax.set_xticks([]); ax.set_yticks([])
-                for s in ax.spines.values():
-                    s.set_color("#333")
+                ax.text(0.5, 0.55, coin, color="#00ff88", fontsize=26, ha="center", va="center", fontweight="bold")
+                ax.text(0.5, 0.28, "chart initialiseren...", color="#88ddff", fontsize=12, ha="center", va="center")
+                ax.set_xticks([])
+                ax.set_yticks([])
                 fig.tight_layout()
-                buf = io.BytesIO()
-                fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-                return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                buffer = io.BytesIO()
+                fig.savefig(buffer, format="png", facecolor=fig.get_facecolor())
+                return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
             finally:
                 plt.close(fig)
 
-    def _render_placeholder(self, coin, df, analysis, position, reason):
+    def _render_placeholder(self, coin: str, reason: str) -> str:
         with _MPL_LOCK:
-            fig, ax = plt.subplots(figsize=(13, 6.2), dpi=100)
+            fig, ax = plt.subplots(figsize=(10, 4), dpi=90)
             try:
                 fig.patch.set_facecolor("#0a0a1a")
                 ax.set_facecolor("#0a0a1a")
-
-                rows = 0
-                if df is not None and len(df) > 0:
-                    df_plot = df.tail(CONFIG.CHART_LOOKBACK_CANDLES).copy()
-                    rows = len(df_plot)
-                    x = np.arange(rows)
-                    for i in x:
-                        o = float(df_plot["open"].iloc[i])
-                        c = float(df_plot["close"].iloc[i])
-                        h = float(df_plot["high"].iloc[i])
-                        l = float(df_plot["low"].iloc[i])
-                        col = "#2ecc71" if c >= o else "#e74c3c"
-                        ax.plot([i, i], [l, h], color=col, linewidth=0.9, alpha=0.85)
-                        ax.add_patch(Rectangle((i - 0.32, min(o, c)), 0.64,
-                                                max(abs(c - o), 1e-9),
-                                                facecolor=col, edgecolor=col, alpha=0.9))
-                    if rows > 1:
-                        pad = (df_plot["high"].max() - df_plot["low"].min()) * 0.08
-                        if pad <= 0:
-                            pad = df_plot["close"].iloc[-1] * 0.01
-                        ax.set_xlim(-2, rows + 2)
-                        ax.set_ylim(df_plot["low"].min() - pad, df_plot["high"].max() + pad)
-                    ax.tick_params(colors="#aaa", labelsize=8)
-                    for s in ax.spines.values():
-                        s.set_color("#444")
-                    ax.grid(True, alpha=0.10, color="#666", linestyle="-", linewidth=0.5)
-                else:
-                    ax.text(0.5, 0.6, f"{coin}", color="#00ff88",
-                            fontsize=26, ha="center", va="center", fontweight="bold")
-                    ax.text(0.5, 0.35, "geen marktdata beschikbaar", color="#ffaa44",
-                            fontsize=12, ha="center", va="center")
-                    ax.set_xticks([]); ax.set_yticks([])
-                    for s in ax.spines.values():
-                        s.set_color("#333")
-
-                sub = f"placeholder - {reason}"
-                if rows:
-                    sub += f" | candles: {rows}"
-                ax.set_title(f"{coin}-USD X-Perps - 5m  |  {sub}  |  {ams_str('%d-%m %H:%M')} AMS",
-                             color="#ffaa44", fontsize=12, fontweight="bold", pad=10)
-
+                ax.text(0.5, 0.55, coin, color="#00ff88", fontsize=22, ha="center", va="center")
+                ax.text(0.5, 0.30, reason, color="#88ddff", fontsize=11, ha="center", va="center")
+                ax.set_xticks([])
+                ax.set_yticks([])
                 fig.tight_layout()
-                buf = io.BytesIO()
-                fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-                return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                buffer = io.BytesIO()
+                fig.savefig(buffer, format="png", facecolor=fig.get_facecolor())
+                return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
             finally:
                 plt.close(fig)
 
-    def _render(self, coin, df, analysis, position):
-        # v173 renderer — ongewijzigd
+    def _render(self, coin, df, analysis, position=None):
+        rows = min(len(df), CONFIG.CHART_LOOKBACK_CANDLES)
+        frame = df.tail(rows).copy()
+        x = np.arange(rows)
+        short_ema = _chart_series(analysis, "ema_short", rows)
+        long_ema = _chart_series(analysis, "ema_long", rows)
+        cloud_top = _chart_series(analysis, "ema_cloud_top", rows)
+        cloud_bottom = _chart_series(analysis, "ema_cloud_bottom", rows)
+        atr_long = _chart_series(analysis, "atr_long_sl", rows)
+        atr_short = _chart_series(analysis, "atr_short_sl", rows)
+        cyclic = _chart_series(analysis, "rsi_cyclic", rows)
+        low_band = _chart_series(analysis, "rsi_low_band", rows)
+        high_band = _chart_series(analysis, "rsi_high_band", rows)
+        buy_signals = _chart_series(analysis, "buy_signals", rows)
+        sell_signals = _chart_series(analysis, "sell_signals", rows)
         with _MPL_LOCK:
-            n = CONFIG.CHART_LOOKBACK_CANDLES
-            df_plot = df.tail(n).copy()
-            rows = len(df_plot)
-            dec = CONFIG.price_decimals(coin)
-
-            utbot_stop_series = analysis.get("utbot_stop_series")
-            utbot_is_long_series = analysis.get("utbot_is_long_series")
-            utbot_buy_series = analysis.get("utbot_buy_series")
-            utbot_sell_series = analysis.get("utbot_sell_series")
-            wt1_series = analysis.get("wt1_series")
-            wt2_series = analysis.get("wt2_series")
-            ema_fast_series = analysis.get("ema_fast")
-            ema_slow_series = analysis.get("ema_slow")
-            ema_cloud_top_series = analysis.get("ema_cloud_top")
-            ema_cloud_bottom_series = analysis.get("ema_cloud_bottom")
-            rsi_high_band_series = analysis.get("rsi_high_band")
-
-            utbot_stop_plot = utbot_stop_series.tail(rows).values if utbot_stop_series is not None else None
-            utbot_up_plot = utbot_is_long_series.tail(rows).values if (utbot_is_long_series is not None and utbot_stop_series is not None) else None
-            utbot_buy_plot = utbot_buy_series.tail(rows).values if utbot_buy_series is not None else None
-            utbot_sell_plot = utbot_sell_series.tail(rows).values if utbot_sell_series is not None else None
-            wt1_plot = wt1_series.tail(rows).values if wt1_series is not None else None
-            wt2_plot = wt2_series.tail(rows).values if wt2_series is not None else None
-            ema_fast_plot = ema_fast_series.tail(rows).values if ema_fast_series is not None else None
-            ema_slow_plot = ema_slow_series.tail(rows).values if ema_slow_series is not None else None
-            ema_cloud_top_plot = ema_cloud_top_series.tail(rows).values if ema_cloud_top_series is not None else None
-            ema_cloud_bottom_plot = ema_cloud_bottom_series.tail(rows).values if ema_cloud_bottom_series is not None else None
-            rsi_high_band_plot = rsi_high_band_series.tail(rows).values if rsi_high_band_series is not None else None
-
-            direction = None
-            if position is not None:
-                direction = position.side
-            elif analysis.get("ok"):
-                if analysis.get("long_entry"):
-                    direction = "LONG"
-                elif analysis.get("short_entry"):
-                    direction = "SHORT"
-                elif analysis.get("utbot_is_long"):
-                    direction = "LONG"
-                else:
-                    direction = "SHORT"
-
-            zones_all = analysis.get("zones_all", []) if analysis.get("ok") else []
-            zones_vis = []
-            offset = len(df) - rows
-            for z in zones_all:
-                zi = z.created_idx - offset
-                if -20 <= zi <= rows:
-                    zones_vis.append((z, max(0, zi)))
-
-            entry_zone = None
-            opposite_zone = None
-            if analysis.get("ok") and direction:
-                if direction == "LONG":
-                    entry_zone = analysis.get("entry_long_zone")
-                    opposite_zone = analysis.get("opposite_supply")
-                else:
-                    entry_zone = analysis.get("entry_short_zone")
-                    opposite_zone = analysis.get("opposite_demand")
-
-            sl = tp = None
-            sl_src = tp_src = ""
-            if position is not None:
-                sl = position.sl_price
-                tp = position.tp_price
-                sl_src = position.sl_source
-                tp_src = position.tp_source
-                entry = position.entry_price
-            else:
-                entry = float(df_plot["close"].iloc[-1])
-
-            fig = plt.figure(figsize=(14, 8), dpi=90)
+            fig, (ax, rsi_ax) = plt.subplots(2, 1, figsize=(13, 7), dpi=100, sharex=True, gridspec_kw={"height_ratios": [3, 1]})
             try:
                 fig.patch.set_facecolor("#0a0a1a")
-                gs = fig.add_gridspec(2, 1, height_ratios=[3, 1], hspace=0.08)
-                ax = fig.add_subplot(gs[0])
-                ax_wt = fig.add_subplot(gs[1], sharex=ax)
-                for a in (ax, ax_wt):
-                    a.set_facecolor("#0a0a1a")
-                    a.tick_params(colors="#aaa", labelsize=8)
-                    for s in a.spines.values():
-                        s.set_color("#444")
-                    a.grid(True, alpha=0.10, color="#666", linestyle="-", linewidth=0.5)
-
-                x = np.arange(rows)
-
-                for i in x:
-                    o = float(df_plot["open"].iloc[i])
-                    c = float(df_plot["close"].iloc[i])
-                    h = float(df_plot["high"].iloc[i])
-                    l = float(df_plot["low"].iloc[i])
-                    color = "#2ecc71" if c >= o else "#e74c3c"
-                    ax.plot([i, i], [l, h], color=color, linewidth=0.9, alpha=0.8)
-                    ax.add_patch(Rectangle((i - 0.32, min(o, c)), 0.64,
-                                            max(abs(c - o), 1e-9),
-                                            facecolor=color, edgecolor=color, alpha=0.9))
-
-                if (ema_fast_plot is not None and ema_slow_plot is not None
-                        and ema_cloud_top_plot is not None and ema_cloud_bottom_plot is not None):
-                    cloud_bullish = bool(analysis.get("ema_bullish")) if analysis.get("ok") else True
-                    cloud_color = "#22cc66" if cloud_bullish else "#ff4444"
-                    ax.fill_between(x, ema_cloud_bottom_plot, ema_cloud_top_plot,
-                                    color=cloud_color, alpha=0.10, linewidth=0)
-                    ax.plot(x, ema_fast_plot, color=cloud_color, linewidth=1.2,
-                            alpha=0.9, label="EMA 100")
-                    ax.plot(x, ema_slow_plot, color="#ffaa44", linewidth=1.2,
-                            alpha=0.9, label="EMA 200")
-
-                for z, zx in zones_vis:
-                    if z.kind == "SUPPLY":
-                        fill, edge, label, tcolor = "#e74c3c", "#ff2222", "SUPPLY", "#ff8888"
-                    else:
-                        fill, edge, label, tcolor = "#2ecc71", "#22ff66", "DEMAND", "#88ff88"
-
-                    x1 = rows - 1
-                    if x1 > zx:
-                        ax.add_patch(Rectangle(
-                            (zx, z.bottom), x1 - zx, z.top - z.bottom,
-                            facecolor=fill, edgecolor=edge, linewidth=1.6,
-                            alpha=0.22, zorder=2, linestyle="-"
-                        ))
-                        ax.text((zx + x1) / 2, (z.top + z.bottom) / 2, label,
-                                color=edge, fontsize=8, fontweight="bold",
-                                ha="center", va="center",
-                                bbox=dict(boxstyle="round,pad=0.2",
-                                          facecolor="#000", edgecolor=edge, alpha=0.75),
-                                zorder=3)
-
-                if entry_zone is not None:
-                    edge = "#22ff66" if entry_zone.kind == "DEMAND" else "#ff2222"
-                    ax.add_patch(Rectangle(
-                        (0, entry_zone.bottom), rows - 1,
-                        entry_zone.top - entry_zone.bottom,
-                        facecolor=edge, edgecolor=edge, linewidth=2.4,
-                        alpha=0.16, zorder=3, linestyle="--",
-                    ))
-                    ax.text(rows * 0.02, entry_zone.top,
-                            f"> {entry_zone.kind} ZONE (REAL SL dwingend)",
-                            color=edge, fontsize=9, fontweight="bold",
-                            va="bottom", ha="left",
-                            bbox=dict(boxstyle="round,pad=0.25",
-                                      facecolor="#000", edgecolor=edge, alpha=0.85),
-                            zorder=5)
-
-                if opposite_zone is not None:
-                    edge = "#ff2222" if opposite_zone.kind == "SUPPLY" else "#22ff66"
-                    ax.add_patch(Rectangle(
-                        (0, opposite_zone.bottom), rows - 1,
-                        opposite_zone.top - opposite_zone.bottom,
-                        facecolor=edge, edgecolor=edge, linewidth=2.4,
-                        alpha=0.16, zorder=3, linestyle="--",
-                    ))
-
-                # v196: UT Bot BUY/SELL-labels op ELKE UT Bot-signaalbar
-                for _sig_plot, _marker, _tcol, _label, _above in (
-                        (utbot_buy_plot, "^", "#00ff88", "BUY", False),
-                        (utbot_sell_plot, "v", "#ff3333", "SELL", True)):
-                    if _sig_plot is None:
-                        continue
-                    _vals = np.asarray(_sig_plot, dtype=bool)
-                    if not _vals.any():
-                        continue
-                    _y_lo = float(df_plot["low"].min())
-                    _y_hi = float(df_plot["high"].max())
-                    _lab_off = (_y_hi - _y_lo) * 0.03
-                    if _lab_off <= 0:
-                        _lab_off = max(_y_hi, 1.0) * 0.006
-                    for _i in range(min(len(_vals), rows)):
-                        if not _vals[_i]:
-                            continue
-                        if _above:
-                            _y = float(df_plot["high"].iloc[_i]) + _lab_off
-                            _va = "bottom"
-                            _ty = _y + _lab_off * 0.4
-                        else:
-                            _y = float(df_plot["low"].iloc[_i]) - _lab_off
-                            _va = "top"
-                            _ty = _y - _lab_off * 0.4
-                        ax.scatter([_i], [_y], color=_tcol, s=150,
-                                   marker=_marker, zorder=11,
-                                   edgecolor="black", linewidth=1.0)
-                        ax.text(_i, _ty, _label, ha="center", va=_va,
-                                color=_tcol, fontsize=8, fontweight="bold",
-                                zorder=11)
-
-                if utbot_stop_plot is not None and utbot_up_plot is not None and not np.all(np.isnan(utbot_stop_plot)):
-                    seg_start = 0
-                    for i in range(1, len(utbot_up_plot) + 1):
-                        if i == len(utbot_up_plot) or bool(utbot_up_plot[i]) != bool(utbot_up_plot[seg_start]):
-                            seg = slice(seg_start, i)
-                            col = "#00ff88" if bool(utbot_up_plot[seg_start]) else "#ff3333"
-                            ax.plot(x[seg], utbot_stop_plot[seg], color=col, linewidth=2.0,
-                                    alpha=0.9, zorder=6,
-                                    label="ATR Stop Loss Finder" if seg_start == 0 else None)
-                            seg_start = i
-
-                    y_range_lo = float(df_plot["low"].min())
-                    y_range_hi = float(df_plot["high"].max())
-                    tri_off = (y_range_hi - y_range_lo) * 0.02
-                    if tri_off <= 0:
-                        tri_off = max(y_range_hi, 1.0) * 0.004
-                    # v191 FIX B: driehoekjes alleen op ECHTE setup-bars
-                    # (long_entry/short_entry), niet per candle de UT Bot-
-                    # richting.
-                    le_bfe = analysis.get("long_entry_bar_from_end")
-                    se_bfe = analysis.get("short_entry_bar_from_end")
-                    for bfe, marker, tcol, lbl, above in (
-                            (le_bfe, "^", "#ffd700", "L", False),
-                            (se_bfe, "v", "#ff00ff", "S", True)):
-                        try:
-                            bfe = int(bfe) if bfe is not None else None
-                        except Exception:
-                            bfe = None
-                        if bfe is None or bfe < 1:
-                            continue
-                        pi = rows - bfe          # positie in df_plot
-                        if not (0 <= pi < rows):
-                            continue
-                        if above:
-                            y = float(df_plot["high"].iloc[pi]) + tri_off
-                            va = "bottom"
-                            ty = y + tri_off * 1.6
-                        else:
-                            y = float(df_plot["low"].iloc[pi]) - tri_off
-                            va = "top"
-                            ty = y - tri_off * 1.6
-                        ax.scatter([pi], [y], color=tcol, s=190,
-                                   marker=marker, zorder=12, edgecolor="black",
-                                   linewidth=1.2)
-                        ax.text(pi, ty, lbl, ha="center", va=va,
-                                color=tcol, fontsize=9, fontweight="bold", zorder=12)
-
-                x1 = rows - 1
-                xlabel = x1 + 1.5
-
-                if entry is not None:
-                    ax.axhline(entry, color="white", lw=2.4, ls="--", alpha=1.0, zorder=10)
-                    ax.text(xlabel, entry, f"ENTRY\n{entry:,.{dec}f}",
-                            color="white", fontsize=10, fontweight="bold",
-                            va="center", ha="left",
-                            bbox=dict(boxstyle="round,pad=0.4",
-                                      facecolor="#000", edgecolor="white", lw=2.0),
-                            zorder=11)
-
-                if sl is not None:
-                    ax.axhline(sl, color="#ff2222", lw=2.6, alpha=1.0, zorder=10)
-                    ax.text(xlabel, sl, f"SL\n{sl:,.{dec}f}",
-                            color="#ff8888", fontsize=10, fontweight="bold",
-                            va="center", ha="left",
-                            bbox=dict(boxstyle="round,pad=0.4",
-                                      facecolor="#2a0000", edgecolor="#ff2222", lw=2.0),
-                            zorder=11)
-
-                if tp is not None:
-                    ax.axhline(tp, color="#22cc66", lw=2.6, alpha=1.0, zorder=10)
-                    ax.text(xlabel, tp, f"TP (vast)\n{tp:,.{dec}f}",
-                            color="#88ff88", fontsize=10, fontweight="bold",
-                            va="center", ha="left",
-                            bbox=dict(boxstyle="round,pad=0.4",
-                                      facecolor="#002a00", edgecolor="#22cc66", lw=2.0),
-                            zorder=11)
-
-                title = f"{coin}-USD X-Perps - 5m  |  Ripster EMA 100/200 + ATR SL + RSI Cyclic 34  |  {ams_str('%d-%m %H:%M')} AMS"
-                if direction:
-                    title += f"  |  {direction}"
+                ax.set_facecolor("#0a0a1a")
+                rsi_ax.set_facecolor("#0a0a1a")
+                for index in x:
+                    open_price = float(frame["open"].iloc[index])
+                    close_price = float(frame["close"].iloc[index])
+                    high = float(frame["high"].iloc[index])
+                    low = float(frame["low"].iloc[index])
+                    color = "#2ecc71" if close_price >= open_price else "#e74c3c"
+                    ax.plot([index, index], [low, high], color=color, linewidth=0.9)
+                    ax.add_patch(Rectangle((index - 0.32, min(open_price, close_price)), 0.64, max(abs(close_price - open_price), 1e-9), facecolor=color, edgecolor=color, alpha=0.9))
+                if cloud_top is not None and cloud_bottom is not None:
+                    ax.fill_between(x, cloud_bottom.values, cloud_top.values, color="#2ecc71" if analysis.get("ema_bullish") else "#e74c3c", alpha=0.18)
+                if short_ema is not None:
+                    ax.plot(x, short_ema.values, color="#00ff88", linewidth=1.2, label=f"EMA {CONFIG.RIPSTER_SHORT_EMA}")
+                if long_ema is not None:
+                    ax.plot(x, long_ema.values, color="#ffdd00", linewidth=1.2, label=f"EMA {CONFIG.RIPSTER_LONG_EMA}")
+                if atr_long is not None:
+                    ax.plot(x, atr_long.values, color="#00aa55", linewidth=1.0, linestyle="--", label="ATR SL long")
+                if atr_short is not None:
+                    ax.plot(x, atr_short.values, color="#ff5555", linewidth=1.0, linestyle="--", label="ATR SL short")
+                if buy_signals is not None:
+                    indices = np.where(buy_signals.values.astype(bool))[0]
+                    if len(indices):
+                        ax.scatter(indices, frame["low"].values[indices] * 0.999, marker="^", color="#00ff88", s=70, zorder=5)
+                if sell_signals is not None:
+                    indices = np.where(sell_signals.values.astype(bool))[0]
+                    if len(indices):
+                        ax.scatter(indices, frame["high"].values[indices] * 1.001, marker="v", color="#ff5555", s=70, zorder=5)
                 if position is not None:
-                    title += f"  |  uPnL ${position.unrealized_pnl:.2f}"
-                    net_pnl = getattr(position, "net_unrealized_pnl", 0.0)
-                    title += f"  |  net ${net_pnl:.2f}"
-                    if position.leverage > 1:
-                        title += f"  |  {position.leverage}x"
-                    if getattr(position, "adopted_from_okx", False):
-                        title += "  |  ADOPTED"
-                    if getattr(position, "reduce_only", False):
-                        title += "  |  REDUCE-ONLY-CLOSE"
-                    ptags = []
-                    if getattr(position, "tp1_done", False):
-                        ptags.append("TP1-OK")
-                    if getattr(position, "tp2_done", False):
-                        ptags.append("TP2-OK")
-                    if getattr(position, "tp3_done", False):
-                        ptags.append("TP3-OK")
-                    if getattr(position, "be_sl_applied", False):
-                        ptags.append("BE-SL")
-                    if getattr(position, "be_sl_waiting", False):
-                        ptags.append("BE-WACHT")
-                    if getattr(position, "trailing_active", False):
-                        ptags.append("TRAIL")
-                    if ptags:
-                        title += f"  |  {' '.join(ptags)}"
-                    if getattr(position, "tp_capped", False):
-                        cap_r = getattr(position, "tp_cap_reason", "") or ""
-                        title += f"  |  TP-CAP ({cap_r})"
-                ax.set_title(title, color="#00ff88", fontsize=10, fontweight="bold", pad=10)
-
-                ax.set_xlim(-2, rows + 14)
-                price_candidates = [float(df_plot["high"].max()),
-                                    float(df_plot["low"].min())]
-                for v in (entry, sl, tp):
-                    if v is not None and v > 0:
-                        price_candidates.append(float(v))
-                if entry_zone is not None:
-                    price_candidates += [float(entry_zone.top), float(entry_zone.bottom)]
-                if opposite_zone is not None:
-                    price_candidates += [float(opposite_zone.top), float(opposite_zone.bottom)]
-                if utbot_stop_plot is not None:
-                    valid_st = utbot_stop_plot[~np.isnan(utbot_stop_plot)]
-                    if len(valid_st) > 0:
-                        price_candidates.append(float(valid_st[-1]))
-
-                pmin = min(price_candidates)
-                pmax = max(price_candidates)
-                pad = max((pmax - pmin) * 0.06, pmax * 0.002)
-                ax.set_ylim(pmin - pad, pmax + pad)
-
-                h, l = ax.get_legend_handles_labels()
-                if h:
-                    leg = ax.legend(h, l, loc="upper left", fontsize=7,
-                                    facecolor="#111", edgecolor="#333",
-                                    labelcolor="white", framealpha=0.9)
-                    leg.get_frame().set_alpha(0.9)
-
-                if (wt1_plot is not None and wt2_plot is not None
-                        and not np.all(np.isnan(wt1_plot))):
-                    ax_wt.plot(x, wt1_plot, color="#4db8ff", linewidth=1.6,
-                               label="cRSI (34)")
-                    ax_wt.plot(x, wt2_plot, color="#22cc66", linewidth=1.0,
-                               alpha=0.9, label="Lower band")
-                    if rsi_high_band_plot is not None:
-                        ax_wt.plot(x, rsi_high_band_plot, color="#ff4444", linewidth=1.0,
-                                   alpha=0.9, label="Upper band")
-                    ax_wt.axhline(70, color="#ff4444", linewidth=0.8, linestyle="--")
-                    ax_wt.axhline(30, color="#22cc66", linewidth=0.8, linestyle="--")
-                    ax_wt.set_ylabel("RSI Cyclic Smoothed (34)", color="#aaa", fontsize=8)
-                    ax_wt.set_title("RSI cyclus: oversold <30 / overbought >70",
-                                    color="#88ddff", fontsize=9, pad=2)
-                else:
-                    ax_wt.text(0.5, 0.5, "RSI Cyclic Smoothed data niet beschikbaar", color="#888",
-                               ha="center", va="center", transform=ax_wt.transAxes, fontsize=10)
-
-                ax.tick_params(labelbottom=False)
-                ax_wt.tick_params(labelbottom=False)
-
+                    ax.axhline(position.sl_price, color="#ff5555", linewidth=1.2)
+                    ax.axhline(position.tp_price, color="#00ff88", linewidth=1.2)
+                ax.set_title(f"{coin}-USD X-Perps - 5m | Ripster EMA {CONFIG.RIPSTER_SHORT_EMA}/{CONFIG.RIPSTER_LONG_EMA} + ATR SL", color="#dddddd")
+                ax.tick_params(colors="#aaa", labelsize=8)
+                ax.legend(loc="upper left", fontsize=7, facecolor="#111122", labelcolor="#dddddd")
+                if cyclic is not None:
+                    rsi_ax.plot(x, cyclic.values, color="#ff00ff", linewidth=1.2, label="RSI Cyclic")
+                if low_band is not None:
+                    rsi_ax.plot(x, low_band.values, color="#00ffff", linewidth=0.9)
+                if high_band is not None:
+                    rsi_ax.plot(x, high_band.values, color="#00ffff", linewidth=0.9)
+                rsi_ax.axhline(30, color="#888888", linestyle=":", linewidth=0.8)
+                rsi_ax.axhline(70, color="#888888", linestyle=":", linewidth=0.8)
+                rsi_ax.set_ylim(0, 100)
+                rsi_ax.set_ylabel("cRSI", color="#aaa")
+                rsi_ax.tick_params(colors="#aaa", labelsize=8)
                 fig.tight_layout()
-                buf = io.BytesIO()
-                fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-                return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                buffer = io.BytesIO()
+                fig.savefig(buffer, format="png", facecolor=fig.get_facecolor())
+                return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
             finally:
                 plt.close(fig)
 
@@ -3466,354 +2388,64 @@ class ChartRenderer:
 CHART_RENDERER = ChartRenderer()
 
 
-# =====================================================================
-# INTERACTIEVE PLOTLY-CHART
-# =====================================================================
 def build_interactive_figure(coin, df, analysis, position=None, view=None):
-    if not HAS_PLOTLY:
-        return None
-
-    n = CONFIG.CHART_LOOKBACK_CANDLES
-    df_plot = df.tail(n).copy()
-    rows = len(df_plot)
-    if rows < 2:
+    if not HAS_PLOTLY or df is None or len(df) == 0:
         return go.Figure()
-
-    dec = CONFIG.price_decimals(coin)
-    analysis = analysis or {}
-
-    utbot_stop_series = analysis.get("utbot_stop_series")
-    utbot_is_long_series = analysis.get("utbot_is_long_series")
-    utbot_buy_series = analysis.get("utbot_buy_series")
-    utbot_sell_series = analysis.get("utbot_sell_series")
-    wt1_series = analysis.get("wt1_series")
-    wt2_series = analysis.get("wt2_series")
-    ema_fast_series = analysis.get("ema_fast")
-    ema_slow_series = analysis.get("ema_slow")
-    ema_cloud_top_series = analysis.get("ema_cloud_top")
-    ema_cloud_bottom_series = analysis.get("ema_cloud_bottom")
-    rsi_high_band_series = analysis.get("rsi_high_band")
-
-    utbot_stop_plot = utbot_stop_series.tail(rows) if utbot_stop_series is not None else None
-    utbot_up_plot = utbot_is_long_series.tail(rows) if (utbot_is_long_series is not None and utbot_stop_series is not None) else None
-    utbot_buy_plot = utbot_buy_series.tail(rows) if utbot_buy_series is not None else None
-    utbot_sell_plot = utbot_sell_series.tail(rows) if utbot_sell_series is not None else None
-    wt1_plot = wt1_series.tail(rows) if wt1_series is not None else None
-    wt2_plot = wt2_series.tail(rows) if wt2_series is not None else None
-    ema_fast_plot = ema_fast_series.tail(rows) if ema_fast_series is not None else None
-    ema_slow_plot = ema_slow_series.tail(rows) if ema_slow_series is not None else None
-    ema_cloud_top_plot = ema_cloud_top_series.tail(rows) if ema_cloud_top_series is not None else None
-    ema_cloud_bottom_plot = ema_cloud_bottom_series.tail(rows) if ema_cloud_bottom_series is not None else None
-    rsi_high_band_plot = rsi_high_band_series.tail(rows) if rsi_high_band_series is not None else None
-
-    direction = None
+    rows = min(len(df), CONFIG.CHART_LOOKBACK_CANDLES)
+    frame = df.tail(rows).copy()
+    x = list(frame.index)
+    short_ema = _chart_series(analysis, "ema_short", rows)
+    long_ema = _chart_series(analysis, "ema_long", rows)
+    cloud_top = _chart_series(analysis, "ema_cloud_top", rows)
+    cloud_bottom = _chart_series(analysis, "ema_cloud_bottom", rows)
+    atr_long = _chart_series(analysis, "atr_long_sl", rows)
+    atr_short = _chart_series(analysis, "atr_short_sl", rows)
+    cyclic = _chart_series(analysis, "rsi_cyclic", rows)
+    low_band = _chart_series(analysis, "rsi_low_band", rows)
+    high_band = _chart_series(analysis, "rsi_high_band", rows)
+    buy_signals = _chart_series(analysis, "buy_signals", rows)
+    sell_signals = _chart_series(analysis, "sell_signals", rows)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.75, 0.25], vertical_spacing=0.04)
+    fig.add_trace(go.Candlestick(x=x, open=frame["open"], high=frame["high"], low=frame["low"], close=frame["close"], name="Price"), row=1, col=1)
+    if cloud_top is not None and cloud_bottom is not None:
+        fig.add_trace(go.Scatter(x=x, y=cloud_top.values, line={"width": 0}, showlegend=False, hoverinfo="skip"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=cloud_bottom.values, fill="tonexty", fillcolor="rgba(46, 204, 113, 0.16)" if analysis.get("ema_bullish") else "rgba(231, 76, 60, 0.16)", line={"width": 0}, showlegend=False, hoverinfo="skip"), row=1, col=1)
+    if short_ema is not None:
+        fig.add_trace(go.Scatter(x=x, y=short_ema.values, name=f"EMA {CONFIG.RIPSTER_SHORT_EMA}", line={"color": "#00ff88"}), row=1, col=1)
+    if long_ema is not None:
+        fig.add_trace(go.Scatter(x=x, y=long_ema.values, name=f"EMA {CONFIG.RIPSTER_LONG_EMA}", line={"color": "#ffdd00"}), row=1, col=1)
+    if atr_long is not None:
+        fig.add_trace(go.Scatter(x=x, y=atr_long.values, name="ATR SL long", line={"color": "#00aa55", "dash": "dash"}), row=1, col=1)
+    if atr_short is not None:
+        fig.add_trace(go.Scatter(x=x, y=atr_short.values, name="ATR SL short", line={"color": "#ff5555", "dash": "dash"}), row=1, col=1)
+    if buy_signals is not None:
+        indices = np.where(buy_signals.values.astype(bool))[0]
+        if len(indices):
+            fig.add_trace(go.Scatter(x=[x[i] for i in indices], y=[float(frame["low"].iloc[i]) * 0.999 for i in indices], mode="markers", marker={"symbol": "triangle-up", "color": "#00ff88", "size": 10}, name="Buy"), row=1, col=1)
+    if sell_signals is not None:
+        indices = np.where(sell_signals.values.astype(bool))[0]
+        if len(indices):
+            fig.add_trace(go.Scatter(x=[x[i] for i in indices], y=[float(frame["high"].iloc[i]) * 1.001 for i in indices], mode="markers", marker={"symbol": "triangle-down", "color": "#ff5555", "size": 10}, name="Sell"), row=1, col=1)
     if position is not None:
-        direction = position.side
-    elif analysis.get("ok"):
-        if analysis.get("long_entry"):
-            direction = "LONG"
-        elif analysis.get("short_entry"):
-            direction = "SHORT"
-        elif analysis.get("utbot_is_long"):
-            direction = "LONG"
-        else:
-            direction = "SHORT"
-
-    zones_all = analysis.get("zones_all", []) if analysis.get("ok") else []
-    zones_vis = []
-    offset = len(df) - rows
-    for z in zones_all:
-        zi = z.created_idx - offset
-        if -20 <= zi <= rows:
-            zones_vis.append((z, max(0, zi)))
-
-    entry_zone = None
-    opposite_zone = None
-    if analysis.get("ok") and direction:
-        if direction == "LONG":
-            entry_zone = analysis.get("entry_long_zone")
-            opposite_zone = analysis.get("opposite_supply")
-        else:
-            entry_zone = analysis.get("entry_short_zone")
-            opposite_zone = analysis.get("opposite_demand")
-
-    sl = tp = None
-    if position is not None:
-        sl = position.sl_price
-        tp = position.tp_price
-        entry = position.entry_price
-    else:
-        entry = float(df_plot["close"].iloc[-1])
-
-    x = list(df_plot.index)
-
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
-                        row_heights=[0.74, 0.26],
-                        vertical_spacing=0.03,
-                        subplot_titles=(f"{coin}-USD X-Perps - 5m", "RSI Cyclic Smoothed (34)"))
-
-    fig.add_trace(go.Candlestick(
-        x=x, open=df_plot["open"], high=df_plot["high"],
-        low=df_plot["low"], close=df_plot["close"],
-        name="OHLC",
-        increasing=dict(line=dict(color="#2ecc71", width=1.2)),
-        decreasing=dict(line=dict(color="#e74c3c", width=1.2)),
-    ), row=1, col=1)
-
-    if (ema_fast_plot is not None and ema_slow_plot is not None
-            and ema_cloud_top_plot is not None and ema_cloud_bottom_plot is not None):
-        cloud_bullish = bool(analysis.get("ema_bullish")) if analysis.get("ok") else True
-        cloud_color = "#22cc66" if cloud_bullish else "#ff4444"
-        fig.add_trace(go.Scatter(
-            x=list(ema_cloud_top_plot.index), y=ema_cloud_top_plot.values,
-            mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"), row=1, col=1)
-        fig.add_trace(go.Scatter(
-            x=list(ema_cloud_bottom_plot.index), y=ema_cloud_bottom_plot.values,
-            mode="lines", line=dict(width=0), fill="tonexty",
-            fillcolor="rgba(34,204,102,0.10)" if cloud_bullish else "rgba(255,68,68,0.10)",
-            showlegend=False, hoverinfo="skip", name="EMA cloud"), row=1, col=1)
-        fig.add_trace(go.Scatter(
-            x=list(ema_fast_plot.index), y=ema_fast_plot.values,
-            mode="lines", line=dict(color=cloud_color, width=1.2),
-            name="EMA 100"), row=1, col=1)
-        fig.add_trace(go.Scatter(
-            x=list(ema_slow_plot.index), y=ema_slow_plot.values,
-            mode="lines", line=dict(color="#ffaa44", width=1.2),
-            name="EMA 200"), row=1, col=1)
-
-    # v196: UT Bot BUY/SELL-labels op ELKE UT Bot-signaalbar
-    for _sig_plot, _marker, _color, _label, _above in (
-            (utbot_buy_plot, "triangle-up", "#00ff88", "BUY", False),
-            (utbot_sell_plot, "triangle-down", "#ff3333", "SELL", True)):
-        if _sig_plot is None:
-            continue
-        _vals = np.asarray(_sig_plot.values, dtype=bool)
-        if not _vals.any():
-            continue
-        _y_lo = float(df_plot["low"].min())
-        _y_hi = float(df_plot["high"].max())
-        _lab_off = (_y_hi - _y_lo) * 0.03
-        if _lab_off <= 0:
-            _lab_off = max(_y_hi, 1.0) * 0.006
-        _sig_x = list(_sig_plot.index)
-        _mx, _my = [], []
-        for _i, _hit in enumerate(_vals):
-            if not _hit:
-                continue
-            _mx.append(_sig_x[_i])
-            if _above:
-                _my.append(float(df_plot["high"].iloc[_i]) + _lab_off)
-            else:
-                _my.append(float(df_plot["low"].iloc[_i]) - _lab_off)
-        if _mx:
-            fig.add_trace(go.Scatter(
-                x=_mx, y=_my, mode="markers+text",
-                marker=dict(symbol=_marker, size=14, color=_color,
-                            line=dict(color="black", width=1)),
-                text=[_label] * len(_mx),
-                textposition="top center" if _above else "bottom center",
-                textfont=dict(color=_color, size=10),
-                name=f"RSI {_label}",
-                hovertemplate=f"RSI {_label} %{{x}}<extra></extra>"),
-                row=1, col=1)
-
-    if utbot_stop_plot is not None and utbot_up_plot is not None and not np.all(np.isnan(utbot_stop_plot.values)):
-        xg = list(utbot_stop_plot.index)
-        vseg_up, vseg_dn = [], []
-        seg_start = 0
-        gu = list(utbot_up_plot.values)
-
-        def _flush(s, e, arr):
-            for k in range(s, e):
-                arr.append((xg[k], float(utbot_stop_plot.iloc[k])))
-            arr.append((None, None))
-
-        for i in range(1, len(gu) + 1):
-            if i == len(gu) or bool(gu[i]) != bool(gu[seg_start]):
-                arr = vseg_up if bool(gu[seg_start]) else vseg_dn
-                _flush(seg_start, i, arr)
-                seg_start = i
-        if vseg_up:
-            fig.add_trace(go.Scatter(
-                x=[p[0] for p in vseg_up], y=[p[1] for p in vseg_up],
-                mode="lines", line=dict(color="#00ff88", width=2),
-                name="ATR SL (long)", hoverinfo="skip"), row=1, col=1)
-        if vseg_dn:
-            fig.add_trace(go.Scatter(
-                x=[p[0] for p in vseg_dn], y=[p[1] for p in vseg_dn],
-                mode="lines", line=dict(color="#ff3333", width=2),
-                name="ATR SL (short)", hoverinfo="skip"), row=1, col=1)
-
-        y_lo = float(df_plot["low"].min())
-        y_hi = float(df_plot["high"].max())
-        tri_off = (y_hi - y_lo) * 0.02
-        if tri_off <= 0:
-            tri_off = max(y_hi, 1.0) * 0.004
-        # v191 FIX B: driehoekjes alleen op ECHTE setup-bars
-        # (long_entry/short_entry), niet per candle de UT Bot-richting.
-        tri_long_x, tri_long_y, tri_short_x, tri_short_y = [], [], [], []
-        for key, xs, ys, above in (
-                ("long_entry_bar_from_end", tri_long_x, tri_long_y, False),
-                ("short_entry_bar_from_end", tri_short_x, tri_short_y, True)):
-            bfe = analysis.get(key)
-            try:
-                bfe = int(bfe) if bfe is not None else None
-            except Exception:
-                bfe = None
-            if bfe is None or bfe < 1:
-                continue
-            pi = rows - bfe
-            if not (0 <= pi < rows):
-                continue
-            xs.append(x[pi])
-            if above:
-                ys.append(float(df_plot["high"].iloc[pi]) + tri_off)
-            else:
-                ys.append(float(df_plot["low"].iloc[pi]) - tri_off)
-        if tri_long_x:
-            fig.add_trace(go.Scatter(
-                x=tri_long_x, y=tri_long_y, mode="markers+text",
-                marker=dict(symbol="triangle-up", size=13, color="#ffd700",
-                            line=dict(color="black", width=1)),
-                text=["L"] * len(tri_long_x), textposition="bottom center",
-                textfont=dict(color="#ffd700", size=10),
-                name="LONG entry (L)", hovertemplate="LONG entry %{x}<extra></extra>"), row=1, col=1)
-        if tri_short_x:
-            fig.add_trace(go.Scatter(
-                x=tri_short_x, y=tri_short_y, mode="markers+text",
-                marker=dict(symbol="triangle-down", size=13, color="#ff00ff",
-                            line=dict(color="black", width=1)),
-                text=["S"] * len(tri_short_x), textposition="top center",
-                textfont=dict(color="#ff00ff", size=10),
-                name="SHORT entry (S)", hovertemplate="SHORT entry %{x}<extra></extra>"), row=1, col=1)
-
-    def _zone_shape(x0, x1, bottom, top, color, dash=None):
-        return dict(type="rect", xref="x", yref="y",
-                    x0=x0, x1=x1, y0=bottom, y1=top,
-                    fillcolor=color, line=dict(color=color, width=1.5, dash=dash or "solid"),
-                    opacity=0.18, layer="below")
-
-    for z, zi in zones_vis:
-        color = "#e74c3c" if z.kind == "SUPPLY" else "#2ecc71"
-        if rows - 1 > zi:
-            fig.add_shape(_zone_shape(x[max(0, zi)], x[rows - 1],
-                                      z.bottom, z.top, color))
-            fig.add_annotation(xref="x", yref="y",
-                               x=x[max(0, (zi + rows - 1) // 2)] if rows > 1 else x[0],
-                               y=(z.top + z.bottom) / 2,
-                               text=z.kind, showarrow=False,
-                               font=dict(color=color, size=9),
-                               bgcolor="rgba(0,0,0,0.75)")
-    if entry_zone is not None:
-        color = "#22ff66" if entry_zone.kind == "DEMAND" else "#ff2222"
-        fig.add_shape(_zone_shape(x[0], x[-1], entry_zone.bottom, entry_zone.top,
-                                 color, dash="dash"))
-        fig.add_annotation(xref="x", yref="y", x=x[0], y=entry_zone.top,
-                           text=f"> {entry_zone.kind} ZONE (REAL SL dwingend)",
-                           showarrow=False, xanchor="left", yanchor="bottom",
-                           font=dict(color=color, size=9),
-                           bgcolor="rgba(0,0,0,0.8)")
-    if opposite_zone is not None:
-        color = "#ff2222" if opposite_zone.kind == "SUPPLY" else "#22ff66"
-        fig.add_shape(_zone_shape(x[0], x[-1], opposite_zone.bottom, opposite_zone.top,
-                                 color, dash="dash"))
-
-    if entry is not None and entry > 0:
-        fig.add_hline(y=entry, line=dict(color="white", width=2, dash="dash"), row=1, col=1)
-        fig.add_annotation(xref="paper", yref="y", x=1.0, y=entry,
-                           text=f"ENTRY {entry:,.{dec}f}", showarrow=False,
-                           xanchor="left", font=dict(color="white", size=10))
-    if sl is not None and sl > 0:
-        fig.add_hline(y=sl, line=dict(color="#ff2222", width=2), row=1, col=1)
-        fig.add_annotation(xref="paper", yref="y", x=1.0, y=sl,
-                           text=f"SL {sl:,.{dec}f}", showarrow=False,
-                           xanchor="left", font=dict(color="#ff8888", size=10))
-    if tp is not None and tp > 0:
-        fig.add_hline(y=tp, line=dict(color="#22cc66", width=2), row=1, col=1)
-        fig.add_annotation(xref="paper", yref="y", x=1.0, y=tp,
-                           text=f"TP (vast) {tp:,.{dec}f}", showarrow=False,
-                           xanchor="left", font=dict(color="#88ff88", size=10))
-
-    if (wt1_plot is not None and wt2_plot is not None
-            and not np.all(np.isnan(wt1_plot.values))):
-        fig.add_trace(go.Scatter(x=list(wt1_plot.index), y=wt1_plot.values,
-                                 mode="lines", line=dict(color="#4db8ff", width=1.6),
-                                 name="cRSI (34)"), row=2, col=1)
-        fig.add_trace(go.Scatter(x=list(wt2_plot.index), y=wt2_plot.values,
-                                 mode="lines", line=dict(color="#22cc66", width=1),
-                                 name="Lower band"), row=2, col=1)
-        if rsi_high_band_plot is not None:
-            fig.add_trace(go.Scatter(x=list(rsi_high_band_plot.index), y=rsi_high_band_plot.values,
-                                     mode="lines", line=dict(color="#ff4444", width=1),
-                                     name="Upper band"), row=2, col=1)
-        fig.add_hline(y=70, line=dict(color="#ff4444", width=1, dash="dot"), row=2, col=1)
-        fig.add_hline(y=30, line=dict(color="#22cc66", width=1, dash="dot"), row=2, col=1)
-
-
-    title = f"{coin}-USD X-Perps - 5m  |  Ripster EMA 100/200 + ATR SL + RSI Cyclic 34  |  {ams_str('%d-%m %H:%M')} AMS"
-    if direction:
-        title += f"  |  {direction}"
-    if position is not None:
-        title += f"  |  uPnL ${position.unrealized_pnl:.2f}"
-        net_pnl = getattr(position, "net_unrealized_pnl", 0.0)
-        title += f"  |  net ${net_pnl:.2f}"
-        if position.leverage > 1:
-            title += f"  |  {position.leverage}x"
-        if getattr(position, "adopted_from_okx", False):
-            title += "  |  ADOPTED"
-        if getattr(position, "reduce_only", False):
-            title += "  |  REDUCE-ONLY-CLOSE"
-        ptags = []
-        if getattr(position, "tp1_done", False):
-            ptags.append("TP1-OK")
-        if getattr(position, "tp2_done", False):
-            ptags.append("TP2-OK")
-        if getattr(position, "tp3_done", False):
-            ptags.append("TP3-OK")
-        if getattr(position, "be_sl_applied", False):
-            ptags.append("BE-SL")
-        if getattr(position, "be_sl_waiting", False):
-            ptags.append("BE-WACHT")
-        if getattr(position, "trailing_active", False):
-            ptags.append("TRAIL")
-        if ptags:
-            title += f"  |  {' '.join(ptags)}"
-        if getattr(position, "tp_capped", False):
-            cap_r = getattr(position, "tp_cap_reason", "") or ""
-
-    fig.update_layout(
-        title=dict(text=title, font=dict(color="#00ff88", size=13)),
-        template="plotly_dark",
-        paper_bgcolor="#0a0a1a",
-        plot_bgcolor="#0a0a1a",
-        height=640,
-        margin=dict(l=40, r=110, t=60, b=30),
-        legend=dict(orientation="h", bgcolor="rgba(17,17,17,0.9)",
-                    bordercolor="#333", borderwidth=1,
-                    font=dict(size=9)),
-        xaxis=dict(rangeslider=dict(visible=False),
-                   showgrid=True, gridcolor="#222",
-                   showspikes=True, spikemode="across", spikethickness=1,
-                   spikedash="dot", spikecolor="#555"),
-        xaxis2=dict(showgrid=True, gridcolor="#222"),
-        xaxis3=dict(showgrid=True, gridcolor="#222"),
-        hovermode="x unified",
-    )
-
+        fig.add_hline(y=position.sl_price, line_color="#ff5555", row=1, col=1)
+        fig.add_hline(y=position.tp_price, line_color="#00ff88", row=1, col=1)
+    if cyclic is not None:
+        fig.add_trace(go.Scatter(x=x, y=cyclic.values, name="RSI Cyclic", line={"color": "#ff00ff"}), row=2, col=1)
+    if low_band is not None:
+        fig.add_trace(go.Scatter(x=x, y=low_band.values, name="Lower band", line={"color": "#00ffff", "width": 1}), row=2, col=1)
+    if high_band is not None:
+        fig.add_trace(go.Scatter(x=x, y=high_band.values, name="Upper band", line={"color": "#00ffff", "width": 1}), row=2, col=1)
+    fig.add_hline(y=30, line_color="#888888", line_dash="dot", row=2, col=1)
+    fig.add_hline(y=70, line_color="#888888", line_dash="dot", row=2, col=1)
+    fig.update_yaxes(range=[0, 100], row=2, col=1)
+    fig.update_layout(title=f"{coin}-USD X-Perps - 5m | Ripster EMA {CONFIG.RIPSTER_SHORT_EMA}/{CONFIG.RIPSTER_LONG_EMA} + RSI Cyclic {CONFIG.RSI_DOMINANT_CYCLE_LENGTH} + ATR SL", template="plotly_dark", height=650, xaxis_rangeslider_visible=False)
     if view:
-        try:
-            if view.get("x"):
-                fig.layout.xaxis.range = list(view["x"])
-                fig.layout.xaxis.autorange = False
-            if view.get("y"):
-                fig.layout.yaxis.range = list(view["y"])
-                fig.layout.yaxis.autorange = False
-            if view.get("y2"):
-                fig.layout.yaxis2.range = list(view["y2"])
-                fig.layout.yaxis2.autorange = False
-        except Exception:
-            pass
-
+        if "x" in view:
+            fig.update_xaxes(range=view["x"], row=1, col=1)
+        if "y" in view:
+            fig.update_yaxes(range=view["y"], row=1, col=1)
+        if "y2" in view:
+            fig.update_yaxes(range=view["y2"], row=2, col=1)
     return fig
 
 
@@ -3947,34 +2579,7 @@ class TradingBot:
 
         self._reset_daily_stop()
 
-        per_coin_risk_txt = ", ".join(
-            f"{c}={p*100:.2f}%" for c, p in self.cfg.RISK_PER_TRADE_PCT_PER_COIN.items()
-        ) or "geen"
-
-        self.log(f"Bot gestart (5m scalping: Ripster EMA 100/200 + RSI Cyclic 34 + ATR SL 14/1.5) - OKX X-PERPS - 5m ENTRY - mode={self.mode} - "
-                 f"paper=${self.paper_balance:.2f} - live=${self.live_balance:.2f} - "
-                 f"fee={config.FEE_RATE*100:.2f}% - "
-                 f"PARTIAL-TP={'AAN' if config.PARTIAL_TP_ENABLED else 'UIT'} "
-                 f"({config.partial_tp_summary()}) - "
-                 f"SL=ATR({config.ATR_SL_LENGTH}x{config.ATR_SL_MULTIPLIER}) - "
-                 f"BE-SL={'AAN' if config.BE_SL_AFTER_TP1_ENABLED else 'UIT'} "
-                 f"(minwinst={(config.MIN_NET_PROFIT_PCT + config.PROFIT_MARGIN_PCT)*100:.2f}% ingebakken; "
-                 f"LOS van TP1: trigger = prijs voorbij BE-vloer + "
-                 f"max({config.BE_TRIGGER_ATR_MULT:.1f}xATR, {config.BE_TRIGGER_MIN_R:.1f}R)) - "
-                 f"TRAIL={'AAN' if config.TRAILING_STOP_ENABLED else 'UIT'} "
-                 f"(act={config.TRAILING_ACTIVATION_R:.1f}R, "
-                 f"dist={config.TRAILING_ATR_MULT:.1f}xATR(5m), "
-                 f"stap={config.TRAILING_STOP_MIN_STEP_PCT*100:.2f}%) - "
-                 f"RISK={config.RISK_PER_TRADE_PCT*100:.2f}%/trade - "
-                 f"RISK-OVERRIDE=[{per_coin_risk_txt}] - "
-                 f"MIN_NET={config.MIN_NET_PROFIT_PCT*100:.2f}% - "
-                 f"DAGSTOP=GERESET - "
-                 f"COOLDOWN={config.COOLDOWN_SEC}s - SETUP_MAX_AGE={config.SETUP_MAX_AGE_BARS}b - "
-                 f"ENTRY-BAR={config.ENTRY_BAR_MIN}..{config.ENTRY_BAR_MAX} (0=signaal-candle zelf) - "
-                 f"EXIT=TP/SL (partial-TP + BE-SL + trailing) - "
-                 f"CHARTS={'plotly interactief' if HAS_PLOTLY else 'matplotlib PNG'} - "
-                 f"MAX_POS={config.MAX_POSITIONS} - "
-                 f"COINS={config.BASE_COINS}")
+        self.log(f"Bot gestart (5m Ripster EMA {config.RIPSTER_SHORT_EMA}/{config.RIPSTER_LONG_EMA} + RSI Cyclic {config.RSI_DOMINANT_CYCLE_LENGTH} + ATR SL {config.ATR_SL_LENGTH}x{config.ATR_SL_MULTIPLIER}) - mode={self.mode} - paper=${self.paper_balance:.2f} - COOLDOWN={config.COOLDOWN_SEC}s - MAX_POS={config.MAX_POSITIONS}")
 
         threading.Thread(target=self._warmup, daemon=True).start()
         if not HAS_PLOTLY:
@@ -4715,15 +3320,8 @@ class TradingBot:
             if sym1h:
                 self._df_symbol_used[coin] = sym1h
 
-        df_4h = None
-
         try:
-            # v174: coin= meegeven
-            entry = analyse_entry_5m(
-                df_1h,
-                coin=coin,
-                df_4h=df_4h,
-            )
+            entry = analyse_entry_5m(df_1h, coin=coin)
         except Exception as e:
             log.error(f"prefetch analyse {coin}: {e}")
             entry = {"ok": False}
@@ -4817,40 +3415,23 @@ class TradingBot:
 
     def _tick_coin(self, coin):
         df_1h, sym1h = fetch_df_cached_multi(self.ex, coin, self.cfg.TF, self.cfg.FETCH_LIMIT)
-
         if df_1h is None or len(df_1h) < CONFIG.CHART_MIN_RENDER_ROWS:
             self.last_tick_status[coin] = {"error": "no data 5m", "price": 0.0}
             return
-
         with self._df_cache_lock:
             self._df_cache[coin] = df_1h
             if sym1h:
                 self._df_symbol_used[coin] = sym1h
-
         price = self._current_price(coin, df_1h)
         if price is None:
             return
-
-        entry = {"ok": False}
-        df_4h = None
-
         try:
-            # v174: coin= meegeven
-            entry = analyse_entry_5m(
-                df_1h,
-                coin=coin,
-                df_4h=df_4h,
-            )
-        except Exception as e:
-            log.error(f"analyse {coin}: {e}")
-
+            entry = analyse_entry_5m(df_1h, coin=coin)
+        except Exception as exc:
+            log.error(f"analyse {coin}: {exc}")
+            entry = {"ok": False}
         with self._df_cache_lock:
             self._analysis_cache[coin] = entry
-
-        # v193: SL komt primair uit de SMC supply/demand-zone
-        # (FluidTrades SMC Lite); fallback = pullback-extreme / swing-SL.
-        sl_zone_long = entry.get("entry_long_zone") if entry.get("ok") else None
-        sl_zone_short = entry.get("entry_short_zone") if entry.get("ok") else None
 
         pos = self.get_position(coin)
         if pos is not None:
@@ -4860,34 +3441,14 @@ class TradingBot:
 
         long_entry = bool(entry.get("long_entry")) if entry.get("ok") else False
         short_entry = bool(entry.get("short_entry")) if entry.get("ok") else False
-
-        if (self.mode == "LIVE" and not self.cfg.ALLOW_LIVE_SHORT):
+        if self.mode == "LIVE" and not self.cfg.ALLOW_LIVE_SHORT:
             short_entry = False
-
-        if long_entry and entry.get("ok"):
-            tb = entry.get("utbot_sig_age_long")
-            tb = 0 if tb is None else int(tb)
-            if tb > self.cfg.SETUP_MAX_AGE_BARS:
-                self.log(f"skip {coin}: LONG setup te oud ({tb} bars > {self.cfg.SETUP_MAX_AGE_BARS})")
-                self._record_skip(coin, f"LONG setup te oud (>{self.cfg.SETUP_MAX_AGE_BARS} bars)")
-                long_entry = False
-        if short_entry and entry.get("ok"):
-            tb = entry.get("utbot_sig_age_short")
-            tb = 0 if tb is None else int(tb)
-            if tb > self.cfg.SETUP_MAX_AGE_BARS:
-                self.log(f"skip {coin}: SHORT setup te oud ({tb} bars > {self.cfg.SETUP_MAX_AGE_BARS})")
-                self._record_skip(coin, f"SHORT setup te oud (>{self.cfg.SETUP_MAX_AGE_BARS} bars)")
-                short_entry = False
-
         cd_remaining = self._cooldown_remaining(coin)
         if cd_remaining > 0:
             if long_entry or short_entry:
                 self._record_skip(coin, f"cooldown {int(cd_remaining)}s")
             long_entry = False
             short_entry = False
-
-        slip_now = get_slippage(coin)
-        roundtrip_now = get_roundtrip_cost_pct(coin)
 
         skip_reasons = []
         if not self.auto_trade:
@@ -4905,21 +3466,20 @@ class TradingBot:
             if entry.get("ok") and not long_entry and not short_entry:
                 trend_now = int(entry.get("ema_trend", 0) or 0)
                 if trend_now == 0:
-                    skip_reasons.append("EMA-wolk neutraal (EMA100 = EMA200)")
+                    skip_reasons.append("EMA-wolk neutraal")
                 elif trend_now == 1:
-                    skip_reasons.append("Geen LONG: RSI cyclic smoothed setup of bullish candle niet voltooid")
+                    skip_reasons.append("Geen LONG: RSI-setup of bullish candle niet voltooid")
                 else:
-                    skip_reasons.append("Geen SHORT: RSI cyclic smoothed setup of bearish candle niet voltooid")
+                    skip_reasons.append("Geen SHORT: RSI-setup of bearish candle niet voltooid")
                 if entry.get("rsi_oversold"):
                     skip_reasons.append("RSI onder 30: wacht op terugkeer boven 30 en de lower band")
                 if entry.get("rsi_overbought"):
                     skip_reasons.append("RSI boven 70: wacht op terugkeer onder 70 en de upper band")
 
         with self.lock:
-            if coin not in self.skip_counters:
-                self.skip_counters[coin] = {}
-            for r in skip_reasons:
-                key = r.split("(")[0].strip()[:60]
+            self.skip_counters.setdefault(coin, {})
+            for reason in skip_reasons:
+                key = reason.split("(")[0].strip()[:60]
                 self.skip_counters[coin][key] = self.skip_counters[coin].get(key, 0) + 1
 
         entry_reason = ""
@@ -4934,50 +3494,21 @@ class TradingBot:
             "entry": entry,
             "has_position": pos is not None,
             "min_tp_pct": get_min_tp_distance_pct(coin) * 100,
-            "slippage": slip_now,
+            "slippage": get_slippage(coin),
             "slippage_source": "dyn" if self.cfg.DYN_SLIPPAGE_ENABLED else "static",
-            "roundtrip_cost_pct": roundtrip_now,
-            "utbot_stop": entry.get("utbot_stop", 0) if entry.get("ok") else 0,
-            "utbot_is_long": bool(entry.get("utbot_is_long")) if entry.get("ok") else False,
-            "utbot_sig_seen_long": bool(entry.get("utbot_sig_seen_long")) if entry.get("ok") else False,
-            "utbot_sig_seen_short": bool(entry.get("utbot_sig_seen_short")) if entry.get("ok") else False,
-            "utbot_sig_bar_long": entry.get("utbot_sig_bar_long") if entry.get("ok") else None,
-            "utbot_sig_bar_short": entry.get("utbot_sig_bar_short") if entry.get("ok") else None,
-            "wt1_now": entry.get("wt1_now", 0) if entry.get("ok") else 0,
-            "htf_available": bool(entry.get("htf_available")) if entry.get("ok") else False,
-            "htf_direction": entry.get("htf_direction", 0) if entry.get("ok") else 0,
-            "htf_sto_k": entry.get("htf_sto_k") if entry.get("ok") else None,
-            "htf_sto_d": entry.get("htf_sto_d") if entry.get("ok") else None,
-            "htf_4h_ts": entry.get("htf_4h_ts") if entry.get("ok") else None,
-            "htf_long_ok": bool(entry.get("htf_long_ok")) if entry.get("ok") else False,
-            "htf_short_ok": bool(entry.get("htf_short_ok")) if entry.get("ok") else False,
-            "long_pullback_ok": bool(entry.get("long_pullback_ok")) if entry.get("ok") else False,
-            "short_pullback_ok": bool(entry.get("short_pullback_ok")) if entry.get("ok") else False,
-            "long_cond_ok": bool(entry.get("long_cond_ok")) if entry.get("ok") else False,
-            "short_cond_ok": bool(entry.get("short_cond_ok")) if entry.get("ok") else False,
+            "roundtrip_cost_pct": get_roundtrip_cost_pct(coin),
             "long_entry": long_entry,
             "short_entry": short_entry,
+            "long_signal": bool(entry.get("long_signal")) if entry.get("ok") else False,
+            "short_signal": bool(entry.get("short_signal")) if entry.get("ok") else False,
+            "long_cond_ok": bool(entry.get("long_cond_ok")) if entry.get("ok") else False,
+            "short_cond_ok": bool(entry.get("short_cond_ok")) if entry.get("ok") else False,
             "long_tp_ref": entry.get("long_tp_ref") if entry.get("ok") else None,
-            "long_setup_consumed": bool(entry.get("long_setup_consumed")) if entry.get("ok") else False,
-            "long_tp_reached": bool(entry.get("long_tp_reached")) if entry.get("ok") else False,
-            "long_tp_dist_pct": entry.get("long_tp_dist_pct") if entry.get("ok") else None,
-            "long_tp_capped": bool(entry.get("long_tp_capped")) if entry.get("ok") else False,
-            "long_tp_cap_reason": entry.get("long_tp_cap_reason") if entry.get("ok") else None,
             "short_tp_ref": entry.get("short_tp_ref") if entry.get("ok") else None,
-            "short_setup_consumed": bool(entry.get("short_setup_consumed")) if entry.get("ok") else False,
-            "short_tp_reached": bool(entry.get("short_tp_reached")) if entry.get("ok") else False,
-            "short_tp_dist_pct": entry.get("short_tp_dist_pct") if entry.get("ok") else None,
-            "short_tp_capped": bool(entry.get("short_tp_capped")) if entry.get("ok") else False,
-            "short_tp_cap_reason": entry.get("short_tp_cap_reason") if entry.get("ok") else None,
-            "entry_long_zone_ok": entry.get("entry_long_zone") is not None if entry.get("ok") else False,
-            "entry_short_zone_ok": entry.get("entry_short_zone") is not None if entry.get("ok") else False,
             "long_sl_source": entry.get("long_sl_source") if entry.get("ok") else None,
             "short_sl_source": entry.get("short_sl_source") if entry.get("ok") else None,
-            "long_sl_too_far_pct": entry.get("long_sl_too_far_pct") if entry.get("ok") else None,
-            "short_sl_too_far_pct": entry.get("short_sl_too_far_pct") if entry.get("ok") else None,
-            "swing_sl_long": entry.get("swing_sl_long") if entry.get("ok") else None,
-            "swing_sl_short": entry.get("swing_sl_short") if entry.get("ok") else None,
             "entry_reason": entry_reason,
+            "signal_ts": entry.get("signal_ts") if entry.get("ok") else None,
             "ema_trend": entry.get("ema_trend", 0) if entry.get("ok") else 0,
             "ema_bullish": bool(entry.get("ema_bullish")) if entry.get("ok") else False,
             "ema_bearish": bool(entry.get("ema_bearish")) if entry.get("ok") else False,
@@ -5001,111 +3532,58 @@ class TradingBot:
             "partial_tp_level_2": self.cfg.PARTIAL_TP_LEVEL_2,
             "max_positions": self.cfg.MAX_POSITIONS,
             "daily_stop_loss_pct": self.cfg.MAX_DAILY_LOSS_PCT,
-            "setup_max_age_bars": self.cfg.SETUP_MAX_AGE_BARS,
             "cooldown_sec": self.cfg.COOLDOWN_SEC,
             "cooldown_remaining_sec": cd_remaining,
-            "sl_source_30m": "ATR Stop Loss Finder (5m): long=low-1.5ATR, short=high+1.5ATR",
-            "sl_zone_30m_long": (sl_zone_long.top, sl_zone_long.bottom) if sl_zone_long else None,
-            "sl_zone_30m_short": (sl_zone_short.top, sl_zone_short.bottom) if sl_zone_short else None,
+            "sl_source_5m": "ATR Stop Loss Finder (5m): long=low-1.5ATR, short=high+1.5ATR",
             "last_order_error": self.last_order_error,
-            "ws_price": self.ticker.get_price(
-                self.ex.get_xperp_instid(coin) or self.cfg.ws_symbol(coin)
-            ) or 0.0,
+            "ws_price": self.ticker.get_price(self.ex.get_xperp_instid(coin) or self.cfg.ws_symbol(coin)) or 0.0,
         }
 
         if not self.auto_trade:
             return
-
         if long_entry:
             ok, _ = self._check_risk_limits(direction="LONG")
-            if not ok or self._has_position(coin):
+            if not ok or self._has_position(coin) or not entry.get("ok"):
                 return
-            if not entry.get("ok"):
-                return
-            # v186 (fix 3.8) + v198: entry-signature - dezelfde signaal-bar
-            # kan niet tweemaal een entry geven. v198: de check geldt alleen
-            # binnen de signature-TTL en de signature wordt PAS na een
-            # geslaagde order vastgelegd (was: vooraf, waardoor een
-            # mislukte order de coin voor de hele signaal-bar blokkeerde).
-            _sig = f"LONG:{entry.get('utbot_sig_ts_long')}"
-            _sig_age = time.time() - self._last_entry_signature_ts.get(coin, 0.0)
-            if (self._last_entry_signature.get(coin) == _sig
-                    and _sig_age < self.cfg.ENTRY_SIGNATURE_TTL_SEC):
-                self.log(f"skip {coin}: LONG reeds geentrant op deze signaal-bar (signature)")
+            signature = f"LONG:{entry.get('signal_ts')}"
+            signature_age = time.time() - self._last_entry_signature_ts.get(coin, 0.0)
+            if self._last_entry_signature.get(coin) == signature and signature_age < self.cfg.ENTRY_SIGNATURE_TTL_SEC:
                 self._record_skip(coin, "reeds geentrant op deze signaal-bar")
                 return
-            zone = entry.get("entry_long_zone")
             self._open_position(
-                coin, price, "LONG", zone,
-                opposite_zone=entry.get("opposite_supply"),
-                swing_sl_fallback=entry.get("swing_sl_long"),
+                coin, price, "LONG",
                 atr_value=entry.get("atr", 0.0),
                 entry_reason=entry_reason,
-                flip_age=None,
-                tp_ref=entry.get("long_tp_ref"),
                 fictive_sl_ref=entry.get("long_fictive_sl_ref"),
                 sl_source=entry.get("long_sl_source"),
-                entry_ref=entry.get("long_entry_ref"),
-                signal_bar_offset=entry.get("utbot_sig_bar_long"),
-                zone_sl_30m=sl_zone_long,
-                df_4h=df_4h,
-                atr_sl_direct=True,
+                signal_bar_offset=entry.get("signal_bar_from_end", 0),
                 trend_direction=entry.get("ema_trend", 0),
-                is_range=entry.get("is_range", False),
-                effective_tp_level_2=entry.get("effective_tp_level_2", 0.0),
             )
-            # v198: signature pas vastzetten NA een geslaagde order
             if self._has_position(coin):
-                self._last_entry_signature[coin] = _sig
+                self._last_entry_signature[coin] = signature
                 self._last_entry_signature_ts[coin] = time.time()
-            else:
-                self.log(f"skip {coin}: LONG order niet uitgevoerd - "
-                         f"signature NIET vastgezet (retry op volgende tick mogelijk)")
             return
-
         if short_entry:
             ok, _ = self._check_risk_limits(direction="SHORT")
-            if not ok or self._has_position(coin):
+            if not ok or self._has_position(coin) or not entry.get("ok"):
                 return
-            if not entry.get("ok"):
-                return
-            # v186 (fix 3.8) + v198: idem LONG - signature-check met TTL,
-            # vastlegging pas na een geslaagde order.
-            _sig = f"SHORT:{entry.get('utbot_sig_ts_short')}"
-            _sig_age = time.time() - self._last_entry_signature_ts.get(coin, 0.0)
-            if (self._last_entry_signature.get(coin) == _sig
-                    and _sig_age < self.cfg.ENTRY_SIGNATURE_TTL_SEC):
-                self.log(f"skip {coin}: SHORT reeds geentrant op deze signaal-bar (signature)")
+            signature = f"SHORT:{entry.get('signal_ts')}"
+            signature_age = time.time() - self._last_entry_signature_ts.get(coin, 0.0)
+            if self._last_entry_signature.get(coin) == signature and signature_age < self.cfg.ENTRY_SIGNATURE_TTL_SEC:
                 self._record_skip(coin, "reeds geentrant op deze signaal-bar")
                 return
-            zone = entry.get("entry_short_zone")
             self._open_position(
-                coin, price, "SHORT", zone,
-                opposite_zone=entry.get("opposite_demand"),
-                swing_sl_fallback=entry.get("swing_sl_short"),
+                coin, price, "SHORT",
                 atr_value=entry.get("atr", 0.0),
                 entry_reason=entry_reason,
-                flip_age=None,
-                tp_ref=entry.get("short_tp_ref"),
                 fictive_sl_ref=entry.get("short_fictive_sl_ref"),
                 sl_source=entry.get("short_sl_source"),
-                entry_ref=entry.get("short_entry_ref"),
-                signal_bar_offset=entry.get("utbot_sig_bar_short"),
-                zone_sl_30m=sl_zone_short,
-                df_4h=df_4h,
-                atr_sl_direct=True,
+                signal_bar_offset=entry.get("signal_bar_from_end", 0),
                 trend_direction=entry.get("ema_trend", 0),
-                is_range=entry.get("is_range", False),
-                effective_tp_level_2=entry.get("effective_tp_level_2", 0.0),
             )
-            # v198: signature pas vastzetten NA een geslaagde order
             if self._has_position(coin):
-                self._last_entry_signature[coin] = _sig
+                self._last_entry_signature[coin] = signature
                 self._last_entry_signature_ts[coin] = time.time()
-            else:
-                self.log(f"skip {coin}: SHORT order niet uitgevoerd - "
-                         f"signature NIET vastgezet (retry op volgende tick mogelijk)")
-            return
 
     def _record_skip(self, coin, msg):
         with self.lock:
@@ -5117,371 +3595,113 @@ class TradingBot:
             if msg not in self.last_tick_status[coin]["skip_reasons"]:
                 self.last_tick_status[coin]["skip_reasons"].append(msg)
 
-    def _open_position(self, coin, price, direction, zone,
-                       opposite_zone=None, swing_sl_fallback=0.0, atr_value=0.0,
-                       leverage_override=None, force=False, entry_reason="",
-                       flip_age=None,
-                       tp_ref=None, fictive_sl_ref=None, entry_ref=None,
-                       sl_source=None,
-                       signal_bar_offset=None, zone_sl_30m=None, df_4h=None,
-                       is_range=False, effective_tp_level_2=0.0,
-                       atr_sl_direct=False, trend_direction=None):
+    def _open_position(self, coin, price, direction, leverage_override=None, force=False,
+                       entry_reason="", atr_value=0.0, fictive_sl_ref=None,
+                       sl_source=None, signal_bar_offset=0, trend_direction=None):
         with self.lock:
             if self._has_position(coin):
-                self.log(f"skip {coin}: heeft al een positie")
                 self._record_skip(coin, "heeft al een positie")
                 return
-
-            if (self.mode == "LIVE" and direction == "SHORT"
-                    and not self.cfg.ALLOW_LIVE_SHORT):
-                self.log(f"skip {coin}: LIVE short uitgeschakeld")
+            if self.mode == "LIVE" and direction == "SHORT" and not self.cfg.ALLOW_LIVE_SHORT:
                 self._record_skip(coin, "LIVE short uitgeschakeld")
                 return
-
             if trend_direction is not None:
-                required_direction = 1 if direction == "LONG" else -1
-                if int(trend_direction) != required_direction:
-                    msg = f"EMA-wolk: {direction} geblokkeerd (trend {int(trend_direction)})"
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
+                required = 1 if direction == "LONG" else -1
+                if int(trend_direction) != required:
+                    self._record_skip(coin, f"EMA-wolk blokkeert {direction}")
                     return
-
             cd_remaining = self._cooldown_remaining(coin)
             if cd_remaining > 0 and not force:
-                msg = f"cooldown actief ({int(cd_remaining)}s resterend)"
-                self.log(f"skip {coin}: {msg}")
-                self._record_skip(coin, msg)
+                self._record_skip(coin, f"cooldown actief ({int(cd_remaining)}s)")
                 return
-
             ok_corr, reason_corr = self._check_risk_limits(direction=direction)
             if not ok_corr and not force:
-                self.log(f"skip {coin}: {reason_corr}")
                 self._record_skip(coin, f"risk: {reason_corr}")
                 return
-
+            if fictive_sl_ref is None or float(fictive_sl_ref) <= 0:
+                self._record_skip(coin, "ATR stop-loss ontbreekt")
+                return
             lev = int(leverage_override if leverage_override is not None else CONFIG.get_leverage(coin))
             lev = max(1, min(CONFIG.MARGIN_LEVERAGE_MAX, lev))
-            td_mode = CONFIG.MARGIN_MODE
-
-            # v193: de SL komt uit de analyse (SMC zone-SL primair met
-            # fallback pullback-extreme / swing-SL; min-afstandsregel en
-            # 25% max-cap daar al toegepast). Hier wordt de max-cap NOG
-            # EEN keer afgedwongen (belt-and-braces). Fallback voor
-            # handmatige orders (zonder setup-SL): swing-SL.
-            if fictive_sl_ref is not None and fictive_sl_ref > 0:
-                real_sl = float(fictive_sl_ref)
-                sl_src = sl_source or "PULLBACK_SWING"
-                _fictive_fallback = None
-                if direction == "LONG" and not real_sl < price:
-                    msg = "SL=None (ZONE_SL_INVALID): zone-SL niet onder de entry"
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
-                    return
-                if direction == "SHORT" and not real_sl > price:
-                    msg = "SL=None (ZONE_SL_INVALID): zone-SL niet boven de entry"
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
-                    return
-                sl_dist_pct = abs(price - real_sl) / price
-                if not atr_sl_direct and sl_dist_pct > CONFIG.SL_ABS_MAX_DISTANCE_PCT:
-                    msg = (f"{direction} skip: zone-SL te ver "
-                           f"({sl_dist_pct * 100.0:.1f}% > "
-                           f"{CONFIG.SL_ABS_MAX_DISTANCE_PCT * 100.0:.0f}%)")
-                    self.log(f"[{coin}] {msg}")
-                    self._record_skip(coin, msg)
-                    return
-                # v203: direction-safe quantisatie van de setup-SL
-                # (LONG rond naar beneden / SHORT rond naar boven) zodat
-                # quantisatie de SL nooit naar binnen trekt.
-                real_sl = quantize_sl(coin, real_sl, direction)
-            else:
-                # v184 fallback: swing-SL (BX Trender.pdf): SL onder het
-                # meest recente swing low (LONG) / boven het meest
-                # recente swing high (SHORT). swing_sl_fallback bevat hier
-                # het swing-SL-niveau uit de analyse.
-                real_sl, sl_src, _fictive_fallback = compute_sl_swing(
-                    price, direction, swing_sl_fallback)
-
-                if real_sl is None:
-                    if sl_src == "NO_SWING_LEVEL":
-                        msg = ("SL=None (NO_SWING_LEVEL): geen geldig swing low/high "
-                               "gevonden - entry geblokkeerd")
-                    else:
-                        msg = f"SL=None ({sl_src})"
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
-                    return
-
-                # v203: direction-safe quantisatie van de swing-SL
-                real_sl = quantize_sl(coin, real_sl, direction)
-
-            # v203: absolute minimum SL-afstand (SL_ABS_MIN_DISTANCE_PCT,
-            # default 0.6% van de prijs), afgedwongen op de DEFINITIEVE
-            # gequantiseerde SL. De SL mag alleen NAAR BUITEN geschoven
-            # worden (verder van de entry), nooit naar binnen. Bij een
-            # zone-SL blijft de SL dwingend onder de demand-zone (LONG) /
-            # boven de supply-zone (SHORT): pushen naar buiten verplaatst
-            # de SL alleen verder van de entry weg.
-            min_sl_dist = self.cfg.SL_ABS_MIN_DISTANCE_PCT * price
-            sl_pushed_out = False
-            if not atr_sl_direct and price > 0 and abs(price - real_sl) < min_sl_dist:
-                pushed = price - min_sl_dist if direction == "LONG" else price + min_sl_dist
-                real_sl = quantize_sl(coin, pushed, direction)
-                sl_pushed_out = True
-                self.log(f"[{coin}] {direction}: SL naar buiten geschoven naar "
-                         f"{format_price(coin, real_sl)} "
-                         f"(min {self.cfg.SL_ABS_MIN_DISTANCE_PCT * 100:.2f}%)")
-
-            # v204: DWINGENDE ZONE-GUARD bij AANVANG (belt-and-braces naast
-            # de guard in analyse_entry_1h). Bij LONG moet de start-SL
-            # ONDER de demand-zone liggen (<= zone.bottom - buffer), bij
-            # SHORT BOGEN de supply-zone (>= zone.top + buffer). Ook de
-            # min-SL-afstand-push hierboven kan de SL terug de zone in
-            # schuiven; deze guard corrigeert dat naar buiten. Kan de
-            # zone-grens + buffer niet aan de juiste kant van de prijs
-            # liggen, dan wordt de entry geblokkeerd. Handmatige orders
-            # (zone=None) blijven ongewijzigd.
-            if zone is not None and price > 0:
-                _zbuf = max(0, self.cfg.ZONE_SL_BUFFER_TICKS) * max(
-                    0.0, float(CONFIG.get_tick_size(coin) or 0.0))
-                if direction == "LONG":
-                    _zone_bound = float(zone.bottom) - _zbuf
-                    _guard_violated = real_sl > _zone_bound
-                    _push_ok = 0.0 < _zone_bound < price
-                else:
-                    _zone_bound = float(zone.top) + _zbuf
-                    _guard_violated = real_sl < _zone_bound
-                    _push_ok = _zone_bound > price
-                if _guard_violated:
-                    if not _push_ok:
-                        msg = ("zone-guard: geen SL "
-                               f"{'onder de demand-zone' if direction == 'LONG' else 'boven de supply-zone'} "
-                               "met buffer mogelijk (zone-grens niet aan de juiste kant van de prijs)")
-                        self.log(f"skip {coin}: {msg}")
-                        self._record_skip(coin, msg)
-                        return
-                    real_sl = quantize_sl(coin, _zone_bound, direction)
-                    sl_pushed_out = True
-                    _guard_dist = abs(price - real_sl) / price
-                    if _guard_dist > self.cfg.SL_ABS_MAX_DISTANCE_PCT:
-                        msg = (f"zone-guard: SL op zone-grens + buffer te ver "
-                               f"({_guard_dist * 100.0:.1f}% > "
-                               f"{self.cfg.SL_ABS_MAX_DISTANCE_PCT * 100.0:.0f}%)")
-                        self.log(f"skip {coin}: {msg}")
-                        self._record_skip(coin, msg)
-                        return
-                    self.log(f"[{coin}] {direction}: SL door zone-guard naar "
-                             f"{'onder demand-zone' if direction == 'LONG' else 'boven supply-zone'} "
-                             f"geschoven naar {format_price(coin, real_sl)}")
-
-            # v193: TP = RISK_REWARD (default 1.5) x het risico, direct
-            # gekoppeld aan de gebruikte SL (zone-SL of fallback).
-            # v203: TP wordt direction-safe gequantiseerd (LONG rond naar
-            # boven / SHORT rond naar beneden).
-            tp = None
-            tp_capped = False
-            tp_cap_reason = ""
-            if tp_ref is not None and fictive_sl_ref is not None and entry_ref is not None:
-                if sl_pushed_out:
-                    # v203: de SL is naar buiten geschoven -> TP herberekenen
-                    # uit het nieuwe risico zodat TP = RISK_REWARD x risk
-                    # blijft gelden op de definitive SL.
-                    new_risk = abs(price - real_sl)
-                    if new_risk <= 0:
-                        msg = "SL push resulteerde in nul-risico"
-                        self.log(f"skip {coin}: {msg}")
-                        self._record_skip(coin, msg)
-                        return
-                    tp_raw = (price + self.cfg.RISK_REWARD * new_risk
-                              if direction == "LONG"
-                              else price - self.cfg.RISK_REWARD * new_risk)
-                    tp = quantize_tp(coin, tp_raw, direction)
-                    fictive_sl = real_sl
-                    rr = self.cfg.RISK_REWARD
-                    tp_src = f"RR_RECOMPUTED_{sl_src}_{self.cfg.RISK_REWARD:g}R_SL_PUSHED"
-                else:
-                    if tp_ref <= 0 or (direction == "LONG" and tp_ref <= entry_ref) \
-                            or (direction == "SHORT" and tp_ref >= entry_ref):
-                        msg = "TP ref ongeldig (setup)"
-                        self.log(f"skip {coin}: {msg}")
-                        self._record_skip(coin, msg)
-                        return
-                    tp = quantize_tp(coin, tp_ref, direction)
-                    fictive_sl = real_sl
-                    ref_risk = abs(entry_ref - float(fictive_sl_ref))
-                    rr = (abs(tp - entry_ref) / ref_risk) if ref_risk > 0 else self.cfg.RISK_REWARD
-                    tp_src = f"RR_FIXED_{sl_src}_{self.cfg.RISK_REWARD:g}R"
-            else:
-                # fallback (handmatige orders zonder setup-TP)
-                if _fictive_fallback is None or _fictive_fallback <= 0:
-                    self.log(f"skip {coin}: swing-SL invalid (fallback)")
-                    self._record_skip(coin, "swing-SL invalid (fallback)")
-                    return
-                fictive_sl = real_sl
-                tp_rr, rr, tp_src0 = compute_tp_rr(
-                    price, fictive_sl, direction, self.cfg.RISK_REWARD)
-                if tp_rr is None:
-                    self.log(f"skip {coin}: TP=None ({tp_src0})")
-                    self._record_skip(coin, f"TP=None ({tp_src0})")
-                    return
-                tp = quantize_tp(coin, tp_rr, direction)
-                tp_src = tp_src0
-
-            if not force:
-                if direction == "SHORT" and tp >= price:
-                    msg = (f"SHORT setup te oud - TP ${format_price(coin, tp)} ligt boven "
-                           f"prijs ${format_price(coin, price)} "
-                           f"({signal_bar_offset or 0} bars terug)")
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, "setup te oud (prijs voorbij TP)")
-                    return
-                if direction == "LONG" and tp <= price:
-                    msg = (f"LONG setup te oud - TP ${format_price(coin, tp)} ligt onder "
-                           f"prijs ${format_price(coin, price)} "
-                           f"({signal_bar_offset or 0} bars terug)")
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, "setup te oud (prijs voorbij TP)")
-                    return
-
+            real_sl = quantize_sl(coin, float(fictive_sl_ref), direction)
+            if direction == "LONG" and real_sl >= price:
+                self._record_skip(coin, "ATR SL ligt niet onder de entry")
+                return
+            if direction == "SHORT" and real_sl <= price:
+                self._record_skip(coin, "ATR SL ligt niet boven de entry")
+                return
+            tp_rr, rr, tp_src = compute_tp_rr(price, real_sl, direction, self.cfg.RISK_REWARD)
+            if tp_rr is None:
+                self._record_skip(coin, f"TP=None ({tp_src})")
+                return
+            tp = quantize_tp(coin, tp_rr, direction)
+            actual_tp_dist = abs(tp - price) / price if price > 0 else 0.0
             min_tp = get_min_tp_distance_pct(coin)
-            actual_tp_dist = abs(tp - price) / price
             if actual_tp_dist < min_tp and not force:
-                msg = (f"TP te dichtbij "
-                       f"({actual_tp_dist*100:.3f}% < {min_tp*100:.3f}%)")
-                self.log(f"skip {coin}: {msg}")
-                self._record_skip(coin, msg)
+                self._record_skip(coin, "TP te dichtbij")
                 return
 
-            if not force and not atr_sl_direct:
-                # v203: HARDE TP1-SKIP-GATE (belt-and-braces naast de
-                # check in analyse_entry_1h), geëvalueerd op de DEFINITIEVE
-                # gequantiseerde TP: de TP1-afstand moet minstens
-                # TP1_MIN_ROUNDTRIP_MULT (default 2.5x) x de roundtrip-
-                # kosten beslaan. Dit is een SKIP-GATE, geen SL-verplaatsing.
-                tp1_dist_pct = actual_tp_dist * self.cfg.PARTIAL_TP_LEVEL_1
-                min_tp1_pct = self.cfg.TP1_MIN_ROUNDTRIP_MULT * get_roundtrip_cost_pct(coin)
-                if tp1_dist_pct < min_tp1_pct:
-                    msg = (f"TP1-afstand te klein voor netto-verwachting "
-                           f"({tp1_dist_pct*100:.3f}% < {min_tp1_pct*100:.3f}%)")
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
-                    return
-
-            # --- Sizing (v169/v172: risk-based size, minimaal 1 contract) ---
             equity = self.get_equity()
             risk_pct = self.cfg.get_risk_pct(coin)
-            size, notional, margin, risk_usdc, risk_after_fees, roundtrip_pct = \
-                compute_size_for_risk(equity, price, real_sl, risk_pct, lev, coin)
-
+            size, notional, margin, risk_usdc, risk_after_fees, roundtrip_pct = compute_size_for_risk(
+                equity, price, real_sl, risk_pct, lev, coin)
             if size is None or size <= 0 or risk_after_fees <= 0:
-                msg = "sizing mislukt (risk_after_fees <= 0 of geen geldige size)"
-                # v45a: log maar 1x per COOLDOWN per coin (voorkomt spam elke tick)
-                key = f"{coin}:{msg}"
-                last_log = self._last_sizing_skip_log.get(key, 0.0)
-                if (time.time() - last_log) >= self.cfg.COOLDOWN_SEC:
-                    self._last_sizing_skip_log[key] = time.time()
-                    self.log(f"skip {coin}: {msg}")
-                self._record_skip(coin, msg)
+                self._record_skip(coin, "sizing mislukt")
                 return
-
             if margin > equity:
-                msg = (f"margin past niet: ${margin:.2f} > equity "
-                       f"${equity:.2f} (lev={lev}x)")
-                self.log(f"skip {coin}: {msg}")
-                self._record_skip(coin, msg)
+                self._record_skip(coin, "margin past niet")
                 return
 
             sl_dist_pct_entry = abs(price - real_sl) / price if price > 0 else 0.0
             gross_loss = abs(price - real_sl) * size * CONFIG.get_contract_size(coin)
             liq = compute_liq_price(price, real_sl, direction, lev)
-            liq_val = float(liq) if liq else 0.0
-
             inst_id = None
             order_id = ""
-            clord = ""
             algo_id = ""
             algo_clord = ""
             fill_price = price
-            entry_slip_actual = 0.0
-
             if self.mode == "LIVE":
                 if not self.ex.apiKey:
-                    msg = "LIVE mode zonder API keys"
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
+                    self._record_skip(coin, "LIVE mode zonder API keys")
                     return
                 inst_id = self.ex.get_xperp_instid(coin)
                 if not inst_id:
-                    msg = "geen X-PERP instrument gevonden"
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
+                    self._record_skip(coin, "geen X-PERP instrument gevonden")
                     return
-
-                lev_res = self.ex.set_leverage(
-                    inst_id, lev, mgnMode=CONFIG.MARGIN_MODE, posSide="net")
-                if not lev_res.get("ok"):
-                    self.log(f"waarschuwing {coin}: set_leverage mislukt: {lev_res.get('error')}")
-
+                self.ex.set_leverage(inst_id, lev, mgnMode=CONFIG.MARGIN_MODE, posSide="net")
                 side_okx = "buy" if direction == "LONG" else "sell"
-                ores = self.ex.create_market_order(
-                    inst_id, side_okx, size,
-                    tdMode=CONFIG.MARGIN_MODE, posSide=None, lever=lev)
-                if not ores.get("ok"):
-                    msg = f"OKX market order geweigerd: {ores.get('error')}"
-                    self.log(f"skip {coin}: {msg}")
-                    self._record_skip(coin, msg)
+                order = self.ex.create_market_order(inst_id, side_okx, size, tdMode=CONFIG.MARGIN_MODE, posSide=None, lever=lev)
+                if not order.get("ok"):
+                    self.last_order_error = str(order.get("error"))
+                    self._record_skip(coin, self.last_order_error)
                     return
-
-                order_id = ""
                 try:
-                    odata = (ores.get("result") or {}).get("data") or []
-                    if odata:
-                        order_id = str(odata[0].get("ordId", "") or "")
+                    data = (order.get("result") or {}).get("data") or []
+                    if data:
+                        order_id = str(data[0].get("ordId", "") or "")
                 except Exception:
                     pass
-
                 try:
                     time.sleep(0.4)
                     fill = self.ex.find_recent_fill(inst_id, side=side_okx)
                     if fill and float(fill.get("fill_px", 0) or 0) > 0:
                         fill_price = float(fill["fill_px"])
-                        entry_slip_actual = abs(fill_price - price) / price \
-                            if price > 0 else 0.0
-                        self.log(f"OKX entry-fill {coin}: {fill_price}")
-                except Exception as e:
-                    log.debug(f"entry fill ophalen {coin}: {e}")
-
-                # TP/SL als OCO algo (geprotteerd: SL-only fallback)
+                except Exception as exc:
+                    log.debug(f"entry fill ophalen {coin}: {exc}")
                 close_side = "sell" if direction == "LONG" else "buy"
-                ares = self.ex.place_oco_protected(
-                    inst_id, close_side, size, tp, real_sl,
-                    tdMode=CONFIG.MARGIN_MODE, posSide="net", fill_price=fill_price)
-                if ares.get("ok"):
+                algo = self.ex.place_oco_protected(inst_id, close_side, size, tp, real_sl, tdMode=CONFIG.MARGIN_MODE, posSide="net", fill_price=fill_price)
+                if algo.get("ok"):
                     try:
-                        adata = (ares.get("result") or {}).get("data") or []
-                        if adata:
-                            algo_id = str(adata[0].get("algoId", "") or "")
-                            algo_clord = str(adata[0].get("algoClOrdId", "") or "")
+                        data = (algo.get("result") or {}).get("data") or []
+                        if data:
+                            algo_id = str(data[0].get("algoId", "") or "")
+                            algo_clord = str(data[0].get("algoClOrdId", "") or "")
                     except Exception:
                         pass
-                    self.log(f"OKX OCO {coin}: TP={tp} SL={real_sl} "
-                             f"mode={ares.get('mode')}")
                 else:
-                    self.log(f"waarschuwing {coin}: TP/SL algo mislukt: "
-                             f"{ares.get('error')} - SL/TP volgt via bot-loop")
+                    self.log(f"waarschuwing {coin}: TP/SL algo mislukt: {algo.get('error')}")
 
-            entry_eff = fill_price
-            if entry_eff <= 0:
-                entry_eff = price
-
-            if margin * (entry_eff / price if price > 0 else 1.0) > equity \
-                    and self.mode == "LIVE" and not force:
-                msg = "margin past niet (na entry-fill)"
-                self.log(f"skip {coin}: {msg}")
-                self._record_skip(coin, msg)
-                return
-
-            risk_pct_at_entry = gross_loss / equity if equity > 0 else 0.0
+            entry_eff = fill_price if fill_price > 0 else price
             p = Position(
                 coin=coin,
                 symbol=inst_id or self.cfg.rest_symbol(coin),
@@ -5490,55 +3710,37 @@ class TradingBot:
                 size=size,
                 sl_price=real_sl,
                 tp_price=tp,
-                sl_source=sl_src,
-                rr=rr if rr else self.cfg.RISK_REWARD,
+                sl_source=sl_source or "ATR_STOP_LOSS_FINDER",
+                rr=self.cfg.RISK_REWARD,
                 entry_time=ams_now(),
-                entry_zone_kind=getattr(zone_sl_30m, "kind", ""),
-                entry_zone_top=getattr(zone_sl_30m, "top", 0.0),
-                entry_zone_bottom=getattr(zone_sl_30m, "bottom", 0.0),
                 current_price=entry_eff,
                 tp_source=tp_src,
-                flip_start_level=0.0,
                 reserved_usdc=margin,
                 leverage=lev,
                 margin_mode=CONFIG.MARGIN_MODE,
-                liq_price=liq_val,
+                liq_price=float(liq) if liq else 0.0,
                 margin_used_usdc=margin,
                 okx_order_id=order_id,
-                okx_clord_id=clord,
                 okx_algo_id=algo_id,
                 okx_algo_clord_id=algo_clord,
                 okx_last_fill_px=entry_eff,
                 risk_usdc_at_entry=gross_loss,
-                risk_pct_at_entry=risk_pct_at_entry,
+                risk_pct_at_entry=gross_loss / equity if equity > 0 else 0.0,
                 sl_distance_pct_at_entry=sl_dist_pct_entry,
                 slippage_assumption_pct=get_slippage(coin),
                 roundtrip_cost_pct=roundtrip_pct,
                 risk_usdc_after_fees=risk_after_fees,
                 entry_reason=entry_reason,
-                flip_age_at_entry=(int(flip_age) if flip_age is not None else -1),
-                supertrend_line_at_entry=swing_sl_fallback,
-                fictive_sl_at_entry=fictive_sl,
-                entry_ref_at_setup=(entry_ref if entry_ref else 0.0),
+                fictive_sl_at_entry=real_sl,
+                entry_ref_at_setup=price,
                 signal_bar_offset=int(signal_bar_offset or 0),
-                tp_dist_pct_at_entry=(actual_tp_dist * 100.0),
+                tp_dist_pct_at_entry=actual_tp_dist * 100.0,
                 initial_size=size,
-                tp_capped=tp_capped,
-                tp_cap_reason=tp_cap_reason,
                 atr_at_entry=safe_float(atr_value),
-                is_range_at_entry=bool(is_range),
-                effective_tp_level_2=(float(effective_tp_level_2)
-                                      if effective_tp_level_2 and effective_tp_level_2 > 0
-                                      else self.cfg.PARTIAL_TP_LEVEL_2),
             )
             self.positions.append(p)
             save_state(self)
-
-            self.log(f"OPEN {direction} {coin} size={int(size)} "
-                     f"@ ${format_price(coin, entry_eff)} | SL=${format_price(coin, real_sl)} "
-                     f"({sl_src}) | TP=${format_price(coin, tp)} (RR {p.rr:.2f}) | "
-                     f"lev={lev}x margin=${margin:.2f} risk=${gross_loss:.2f}"
-                     + (f" | TP-CAP ({tp_cap_reason}, vóór de zone)" if tp_capped else ""))
+            self.log(f"OPEN {direction} {coin} size={int(size)} @ ${format_price(coin, entry_eff)} | SL=${format_price(coin, real_sl)} ({p.sl_source}) | TP=${format_price(coin, tp)} (RR {p.rr:.2f}) | lev={lev}x")
 
     def _manage_position(self, p, price, df_1h=None, e=None):
         # v173 ongewijzigd — partial-TP logica blijft hetzelfde.
@@ -5599,12 +3801,7 @@ class TradingBot:
                                     p.tp1_done = True
                                     save_state(self)
 
-                        # v202: gebruik effektief TP2 level (range-aanpassing)
-                        _eff_l2 = getattr(p, "effective_tp_level_2", 0.0)
-                        if _eff_l2 <= 0:
-                            _eff_l2 = self.cfg.PARTIAL_TP_LEVEL_2
-                        if (p.tp1_done and not p.tp2_done
-                              and progress >= _eff_l2):
+                        if p.tp1_done and not p.tp2_done and progress >= self.cfg.PARTIAL_TP_LEVEL_2:
                             if initial == 2:
                                 target = p.size
                             else:
@@ -6036,11 +4233,9 @@ class TradingBot:
         return True
 
     def _close_position_locked(self, p, price, reason):
-        # identiek aan v173; voeg tp_capped toe aan ClosedTrade
         if p not in self.positions:
             return
 
-        raw_reason = reason
         if reason == "TP" and getattr(p, "partial_count", 0) > 0:
             reason = "TP3"
         if reason in ("TP", "TP3"):
@@ -6054,8 +4249,8 @@ class TradingBot:
             inst_id = self.ex.get_xperp_instid(p.coin)
             if inst_id:
                 # v174-FIX: reden "TP"/"SL" betekent niet automatisch dat het
-                # OKX-algo-orders de afsluiting uitvoerde (bot-side TP/SL en
-                # TP-cap triggeren eerder). Eerst algo annuleren, daarna
+                # OKX-algo-orders de afsluiting uitvoerde (bot-side exits kunnen
+                # eerder hebben plaatsgevonden). Eerst algo annuleren, daarna
                 # controleren of de OKX-positie nog echt open is en zo nodig
                 # sluiten. Anders blijft de positie op OKX staan, her-adopteert
                 # de reconcile die elke cycle opnieuw (de TP-close-loop/dubbele
@@ -6181,7 +4376,6 @@ class TradingBot:
             fictive_sl_at_entry=getattr(p, "fictive_sl_at_entry", 0.0),
             entry_ref_at_setup=getattr(p, "entry_ref_at_setup", 0.0),
             signal_bar_offset=getattr(p, "signal_bar_offset", 0),
-            tp_capped=getattr(p, "tp_capped", False),           # v174
         )
         self.closed_trades.append(closed)
         self.positions.remove(p)
@@ -6200,10 +4394,9 @@ class TradingBot:
         adopted_txt = " | ADOPTED" if getattr(p, "adopted_from_okx", False) else ""
         ro_txt = " | REDUCE-ONLY" if is_reduce_only else ""
         cd_txt = f" | cooldown {self.cfg.COOLDOWN_SEC}s" if self.cfg.COOLDOWN_SEC > 0 else ""
-        cap_txt = f" | TP-CAPPED ({getattr(p, 'tp_cap_reason', '')})" if getattr(p, "tp_capped", False) else ""
 
         self.log(f"{reason} CLOSE {p.coin} @ ${format_price(p.coin, price)} | "
-                 f"PnL=${net:.4f}{risk_txt}{slip_diag}{adopted_txt}{ro_txt}{cd_txt}{cap_txt}")
+                 f"PnL=${net:.4f}{risk_txt}{slip_diag}{adopted_txt}{ro_txt}{cd_txt}")
 
         if slip_assumption_roundtrip > 0 and slip_ratio > 1.3:
             self.log(f"waarschuwing {p.coin}: werkelijke slippage {slip_ratio:.2f}x hoger "
@@ -6339,31 +4532,33 @@ class TradingBot:
         with self.lock:
             if self._has_position(coin):
                 return
-            if (self.mode == "LIVE" and direction == "SHORT"
-                    and not self.cfg.ALLOW_LIVE_SHORT):
+            if self.mode == "LIVE" and direction == "SHORT" and not self.cfg.ALLOW_LIVE_SHORT:
                 self.log(f"LIVE short uitgeschakeld voor {coin}")
                 return
-
         df_1h, _ = fetch_df_cached_multi(self.ex, coin, self.cfg.TF, self.cfg.FETCH_LIMIT)
-        if df_1h is None or len(df_1h) < CONFIG.CHART_MIN_RENDER_ROWS:
+        if df_1h is None or len(df_1h) < 2:
             return
         price = self._current_price(coin, df_1h)
         if price is None:
             return
-
-        # v188: SL uit de swing low/high (manual open)
-        atr_val = 0.0
-        swing_sl, _swing_age = swing_sl_level(df_1h, direction, self.cfg.SWING_SL_LOOKBACK)
-
-        self._open_position(coin, price, direction, None,
-                            opposite_zone=None,
-                            swing_sl_fallback=swing_sl if swing_sl is not None else 0.0,
-                            atr_value=atr_val,
-                            leverage_override=leverage_override,
-                            force=True,
-                            entry_reason="MANUAL",
-                            flip_age=None,
-                            zone_sl_30m=None)
+        closed = df_1h.iloc[-2]
+        atr = float(atr_wilder(df_1h["high"], df_1h["low"], df_1h["close"], self.cfg.ATR_SL_LENGTH).iloc[-2])
+        if direction == "LONG":
+            sl = float(closed["low"]) - atr * self.cfg.ATR_SL_MULTIPLIER
+            source = "ATR_STOP_LOSS_FINDER_MANUAL_LONG"
+        else:
+            sl = float(closed["high"]) + atr * self.cfg.ATR_SL_MULTIPLIER
+            source = "ATR_STOP_LOSS_FINDER_MANUAL_SHORT"
+        self._open_position(
+            coin, price, direction,
+            leverage_override=leverage_override,
+            force=True,
+            entry_reason="MANUAL",
+            atr_value=atr,
+            fictive_sl_ref=sl,
+            sl_source=source,
+            signal_bar_offset=1,
+        )
 
     def get_chart_image(self, coin, force_refresh=False):
         with self._df_cache_lock:
@@ -6382,12 +4577,7 @@ class TradingBot:
                     df = df_new
                     if analysis is None:
                         try:
-                            df_4h = None
-                            analysis = analyse_entry_5m(
-                                df,
-                                coin=coin,
-                                df_4h=df_4h,
-                            )
+                            analysis = analyse_entry_5m(df, coin=coin)
                             with self._df_cache_lock:
                                 self._analysis_cache[coin] = analysis
                         except Exception:
@@ -6423,29 +4613,18 @@ class TradingBot:
 
     def get_status(self):
         with self.lock:
-            total_pnl = sum(t.realized_pnl for t in self.closed_trades)
-            total_fees = sum(t.fees for t in self.closed_trades)
-            wins = sum(1 for t in self.closed_trades if t.realized_pnl > 0)
-            win_rate = (wins / len(self.closed_trades) * 100) if self.closed_trades else 0
-            ws_info = self.ticker.get_ws_info()
-
-            slip_ratios = [t.slippage_ratio for t in self.closed_trades
-                           if t.slippage_ratio > 0]
-            avg_slip_ratio = (sum(slip_ratios) / len(slip_ratios)) if slip_ratios else 0.0
-
-            partial_takes = sum(1 for t in self.closed_trades
-                                if getattr(t, "partial_take", False))
-            reduce_only_closes = sum(1 for t in self.closed_trades
-                                     if getattr(t, "reduce_only_close", False))
-            tp_capped_closes = sum(1 for t in self.closed_trades
-                                   if getattr(t, "tp_capped", False))
-
-            positions_snapshot = [asdict(p) for p in self.positions]
-            closed_snapshot = [asdict(t) for t in self.closed_trades]
+            total_pnl = sum(trade.realized_pnl for trade in self.closed_trades)
+            total_fees = sum(trade.fees for trade in self.closed_trades)
+            wins = sum(1 for trade in self.closed_trades if trade.realized_pnl > 0)
+            win_rate = wins / len(self.closed_trades) * 100 if self.closed_trades else 0
+            slip_ratios = [trade.slippage_ratio for trade in self.closed_trades if trade.slippage_ratio > 0]
+            avg_slip_ratio = sum(slip_ratios) / len(slip_ratios) if slip_ratios else 0.0
+            positions_snapshot = [asdict(position) for position in self.positions]
+            closed_snapshot = [asdict(trade) for trade in self.closed_trades]
             logs_snapshot = list(self.log_lines[-80:])
             lev_snapshot = dict(CONFIG.LEVERAGE_PER_COIN)
             reconcile = dict(self.reconcile_report)
-
+            ws_info = self.ticker.get_ws_info()
         return {
             "running": self.running,
             "mode": self.mode,
@@ -6457,8 +4636,7 @@ class TradingBot:
             "live_balance_details": dict(self.live_balance_details),
             "live_balance_last_error": self.live_balance_last_error,
             "balance_last_refresh": self._balance_last_refresh,
-            "balance_age_sec": max(0.0, time.time() - self._balance_last_refresh)
-                               if self._balance_last_refresh else -1,
+            "balance_age_sec": max(0.0, time.time() - self._balance_last_refresh) if self._balance_last_refresh else -1,
             "equity": self.get_equity(),
             "day_start_equity": self.day_start_equity,
             "realized_today": self.realized_today,
@@ -6474,9 +4652,8 @@ class TradingBot:
                 "total_fees": total_fees,
                 "open_positions": len(self.positions),
                 "avg_slippage_ratio": avg_slip_ratio,
-                "partial_takes": partial_takes,
-                "reduce_only_closes": reduce_only_closes,
-                "tp_capped_closes": tp_capped_closes,          # v174
+                "partial_takes": sum(1 for trade in self.closed_trades if getattr(trade, "partial_take", False)),
+                "reduce_only_closes": sum(1 for trade in self.closed_trades if getattr(trade, "reduce_only_close", False)),
             },
             "last_tick": self.last_tick_status,
             "logs": logs_snapshot,
@@ -6494,37 +4671,17 @@ class TradingBot:
                 "exchange": f"OKX X-Perps - regio {OKX_REGION}",
                 "timezone": "Europe/Amsterdam",
                 "quote": self.cfg.QUOTE,
-                "mode": "X-PERPS (FUTURES) - 5m scalping - max 10x",
+                "mode": "X-PERPS (FUTURES) - 5m scalping",
                 "timeframe": self.cfg.TF,
                 "ripster_short_ema": self.cfg.RIPSTER_SHORT_EMA,
                 "ripster_long_ema": self.cfg.RIPSTER_LONG_EMA,
                 "rsi_dominant_cycle_length": self.cfg.RSI_DOMINANT_CYCLE_LENGTH,
                 "atr_sl_length": self.cfg.ATR_SL_LENGTH,
                 "atr_sl_multiplier": self.cfg.ATR_SL_MULTIPLIER,
-                "htf_timeframe": self.cfg.HTF_TREND_TF,
-                "htf_sto_k_len": self.cfg.HTF_STO_K_LEN,
-                "htf_sto_k_smooth": self.cfg.HTF_STO_K_SMOOTH,
-                "htf_sto_d_smooth": self.cfg.HTF_STO_D_SMOOTH,
                 "paper_start_usdc": self.cfg.PAPER_START_USDC,
                 "allow_live_short": self.cfg.ALLOW_LIVE_SHORT,
                 "allow_live_margin": self.cfg.ALLOW_LIVE_MARGIN,
                 "margin_mode": self.cfg.MARGIN_MODE,
-                # v195: FluidTrades-strategie - SMC Lite + UT Bot + WaveTrend
-                "utbot_key_value": self.cfg.UTBOT_KEY_VALUE,
-                "utbot_atr_period": self.cfg.UTBOT_ATR_PERIOD,
-                "utbot_signal_lookback": self.cfg.UTBOT_SIGNAL_LOOKBACK,
-                "wt_channel_len": self.cfg.WT_CHANNEL_LEN,
-                "wt_avg_len": self.cfg.WT_AVG_LEN,
-                "smc_swing_len": self.cfg.SMC_SWING_LEN,
-                "smc_hist_keep": self.cfg.SMC_HIST_KEEP,
-                "smc_box_width": self.cfg.SMC_BOX_WIDTH,
-                "smc_atr_len": self.cfg.SMC_ATR_LEN,
-                "smc_overlap_atr_mult": self.cfg.SMC_OVERLAP_ATR_MULT,
-                "smc_retest_buffer_pct": self.cfg.SMC_RETEST_BUFFER_PCT,
-                "smc_signal_enabled": self.cfg.SMC_SIGNAL_ENABLED,
-                "zone_sl_buffer_ticks": self.cfg.ZONE_SL_BUFFER_TICKS,
-                "sl_zone_atr_min_mult": self.cfg.SL_ZONE_ATR_MIN_MULT,
-                "sl_abs_max_distance_pct": self.cfg.SL_ABS_MAX_DISTANCE_PCT,
                 "fee_rate": self.cfg.FEE_RATE,
                 "min_net_profit_pct": self.cfg.MIN_NET_PROFIT_PCT,
                 "profit_margin_pct": self.cfg.PROFIT_MARGIN_PCT,
@@ -6533,48 +4690,41 @@ class TradingBot:
                 "risk_per_trade_pct_per_coin": dict(self.cfg.RISK_PER_TRADE_PCT_PER_COIN),
                 "partial_tp_enabled": self.cfg.PARTIAL_TP_ENABLED,
                 "partial_tp_fraction_1": self.cfg.PARTIAL_TP_FRACTION_1,
+                "partial_tp_fraction_2": self.cfg.PARTIAL_TP_FRACTION_2,
+                "partial_tp_level_1": self.cfg.PARTIAL_TP_LEVEL_1,
                 "partial_tp_level_2": self.cfg.PARTIAL_TP_LEVEL_2,
                 "partial_tp_summary": self.cfg.partial_tp_summary(),
-                "tp_zone_cap_enabled": self.cfg.TP_ZONE_CAP_ENABLED,      # v174
-                "tp_zone_buffer_pct": self.cfg.TP_ZONE_BUFFER_PCT,        # v174
-                "tp_zone_min_distance_pct": self.cfg.TP_ZONE_MIN_DISTANCE_PCT,  # v174
                 "max_positions": self.cfg.MAX_POSITIONS,
                 "daily_stop_loss_pct": self.cfg.MAX_DAILY_LOSS_PCT,
+                "cooldown_sec": self.cfg.COOLDOWN_SEC,
+                "dyn_slippage_enabled": self.cfg.DYN_SLIPPAGE_ENABLED,
                 "reset_daily_stop_on_start": self.cfg.RESET_DAILY_STOP_ON_START,
                 "only_one_direction": self.cfg.ONLY_ONE_DIRECTION_AT_A_TIME,
                 "correlation_max_same_direction": self.cfg.CORRELATION_MAX_SAME_DIRECTION,
-                "sl_mode": "REAL=ATR Stop Loss Finder (5m high/low +/- 1.5 ATR) | TP=1.5R",
+                "sl_mode": "ATR Stop Loss Finder (5m high/low +/- ATR)",
                 "be_sl_after_tp1_enabled": self.cfg.BE_SL_AFTER_TP1_ENABLED,
-                "be_trigger_before_tp1": self.cfg.BE_TRIGGER_BEFORE_TP1,   # v196: BE los van TP1
-                "be_trigger_atr_mult": self.cfg.BE_TRIGGER_ATR_MULT,       # v196
-                "be_trigger_min_r": self.cfg.BE_TRIGGER_MIN_R,             # v196
-                "be_sl_min_profit_guaranteed_pct": (self.cfg.MIN_NET_PROFIT_PCT
-                                                     + self.cfg.PROFIT_MARGIN_PCT),
+                "be_trigger_before_tp1": self.cfg.BE_TRIGGER_BEFORE_TP1,
+                "be_trigger_atr_mult": self.cfg.BE_TRIGGER_ATR_MULT,
+                "be_trigger_min_r": self.cfg.BE_TRIGGER_MIN_R,
                 "trailing_stop_enabled": self.cfg.TRAILING_STOP_ENABLED,
                 "trailing_activation_r": self.cfg.TRAILING_ACTIVATION_R,
                 "trailing_atr_mult": self.cfg.TRAILING_ATR_MULT,
-                "smc_swing_len": self.cfg.SMC_SWING_LEN,
-                "smc_box_width": self.cfg.SMC_BOX_WIDTH,
-                "zone_sl_buffer_ticks": self.cfg.ZONE_SL_BUFFER_TICKS,
-                "sl_zone_atr_min_mult": self.cfg.SL_ZONE_ATR_MIN_MULT,
-                "sl_abs_max_distance_pct": self.cfg.SL_ABS_MAX_DISTANCE_PCT,
+                "trailing_min_step_pct": self.cfg.TRAILING_STOP_MIN_STEP_PCT,
                 "trading_mode_requested": TRADING_MODE_REQUESTED,
                 "allow_live_env": ALLOW_LIVE_ENV,
                 "live_mode_permitted": live_mode_permitted(),
-                "trailing_min_step_pct": self.cfg.TRAILING_STOP_MIN_STEP_PCT,
-                "entry_timing": "LONG: groene EMA100/200-wolk + RSI cyclus onder 30, retour boven 30 en lower band + bullish candle | SHORT: rode wolk + RSI boven 70, retour onder 70 en upper band + bearish candle",
-                "entry_mode": "5m Ripster EMA Clouds 100/200 + RSI Cyclic Smoothed Dominant Cycle Length 34 + ATR Stop Loss Finder 14/1.5",
-                "setup_consumed_mode": "Alleen entry op de gesloten signaalcandle; anders geen order",
+                "entry_timing": "LONG: groene EMA-wolk + RSI onder 30, retour boven 30 en lower band + bullish candle | SHORT: rode wolk + RSI boven 70, retour onder 70 en upper band + bearish candle",
+                "entry_mode": "5m Ripster EMA Clouds + RSI Cyclic Smoothed + ATR Stop Loss Finder",
                 "dashboard_port": self.cfg.DASHBOARD_PORT,
                 "api_key_present": bool(self.ex.apiKey),
                 "api_keys_valid": API_KEYS_VALID,
-                "signature_version": "v5m-scalping-ripster-100-200-rsi-cyclic-34-atr-sl-14-1.5",
+                "signature_version": "v5m-ripster-rsi-cyclic-atr",
             },
         }
 
 
 # =====================================================================
-# DASHBOARD (met TP-cap kolom)
+# DASHBOARD
 # =====================================================================
 def create_dashboard(bot):
     app = dash.Dash(
@@ -6738,7 +4888,7 @@ def create_dashboard(bot):
             html.Div(id="margin_status_bar", style={"textAlign": "center", "marginBottom": "8px"}),
             html.Div(id="risk_status_bar", style={"textAlign": "center", "marginBottom": "8px"}),
             html.Div(id="sl_status_bar", style={"textAlign": "center", "marginBottom": "8px"}),
-            html.Div(id="sl_zone30m_bar", style={"textAlign": "center", "marginBottom": "8px"}),
+            html.Div(id="atr_sl_bar", style={"textAlign": "center", "marginBottom": "8px"}),
             html.Div(id="mode_bar", style={"textAlign": "center", "marginBottom": "8px"}),
             html.Div(
                 [
@@ -6785,7 +4935,6 @@ def create_dashboard(bot):
                     {"name": f"TP2-prijs ({CONFIG.PARTIAL_TP_LEVEL_2*100:.0f}%)",
                      "id": "tp2_price"},
                     {"name": "TP (vast)", "id": "tp"},
-                    {"name": "TP-cap", "id": "tp_cap"},               # v174
                     {"name": "TP-afst@entry", "id": "tpdist"},
                     {"name": "Driehoek", "id": "tri"},
                     {"name": "RR", "id": "rr"},
@@ -6816,7 +4965,6 @@ def create_dashboard(bot):
                     {"name": "PnL", "id": "pnl"},
                     {"name": "Fees", "id": "fees"},
                     {"name": "Reason", "id": "reason"},
-                    {"name": "TP-cap", "id": "tp_cap"},               # v174
                     {"name": "ReduceOnly", "id": "reduceonly"},
                     {"name": "Entry-reason", "id": "entryreason"},
                     {"name": "Driehoek", "id": "tri"},
@@ -6865,12 +5013,10 @@ def create_dashboard(bot):
                 html.Span(f"  | TF={ec.get('timeframe', '5m')}", style={"color": "#00ffff", "fontSize": "11px", "fontWeight": "bold"}),
                 html.Span("  | ENTRY op gesloten 5m-bar (EMA-wolk + RSI cyclus + candle-bevestiging)", style={"color": "#ff66ff", "fontSize": "11px", "fontWeight": "bold"}),
                 html.Span(f"  | RR=1:{ec.get('risk_reward', 1.5)}", style={"color": "#ffdd00", "fontSize": "11px", "fontWeight": "bold"}),
-                html.Span(f"  | SL=ATR Stop Loss Finder (5m) | TP=1:1,5", style={"color": "#00ff88", "fontSize": "11px", "fontWeight": "bold"}),
+                html.Span("  | SL=ATR Stop Loss Finder (5m) | TP=1:1,5", style={"color": "#00ff88", "fontSize": "11px", "fontWeight": "bold"}),
                 html.Span(f"  | SL=ATR({ec.get('atr_sl_length', 14)} x {ec.get('atr_sl_multiplier', 1.5)})",
                           style={"color": "#88ff88", "fontSize": "11px", "fontWeight": "bold"}),
-                html.Span(f"  | MPL-LOCK=AAN", style={"color": "#ff66ff", "fontSize": "11px", "fontWeight": "bold"}),
-                html.Span(f"  | ENTRY-BAR: {ec.get('entry_bar_min')}..{ec.get('entry_bar_max')}",
-                          style={"color": "#00ffff", "fontSize": "11px", "fontWeight": "bold"}),
+                html.Span("  | MPL-LOCK=AAN", style={"color": "#ff66ff", "fontSize": "11px", "fontWeight": "bold"}),
             ],
             style={"backgroundColor": bg, "padding": "6px", "borderRadius": "6px", "border": f"1px solid {border}", "maxWidth": "1800px", "margin": "0 auto", "textAlign": "center"},
         )
@@ -7005,38 +5151,28 @@ def create_dashboard(bot):
 
     @app.callback(Output("signal_bar", "children"), Input("tick", "n_intervals"))
     def update_signal_bar(_):
-        st = bot.get_status()
-        lt_all = st.get("last_tick", {}) or {}
-        ec = st.get("entry_config", {})
+        status = bot.get_status()
+        last_tick = status.get("last_tick", {}) or {}
+        entry_config = status.get("entry_config", {})
         parts = [
-            html.Span("5m scalping: Ripster EMA Clouds + RSI Cyclic Smoothed + ATR Stop Loss Finder - signaal: ", style={"color": "#88ddff", "fontWeight": "bold", "fontSize": "13px"}),
-            html.Span(f"EMA({ec.get('ripster_short_ema', 100)}/{ec.get('ripster_long_ema', 200)}) RSI-cyclus={ec.get('rsi_dominant_cycle_length', 34)} ATR({ec.get('atr_sl_length', 14)} x {ec.get('atr_sl_multiplier', 1.5)})", style={"color": "#ffdd00", "fontWeight": "bold", "fontSize": "11px", "marginRight": "10px"}),
+            html.Span("5m scalping: Ripster EMA Clouds + RSI Cyclic Smoothed + ATR Stop Loss Finder - ", style={"color": "#88ddff", "fontWeight": "bold", "fontSize": "13px"}),
+            html.Span(f"EMA({entry_config.get('ripster_short_ema', 100)}/{entry_config.get('ripster_long_ema', 200)}) RSI={entry_config.get('rsi_dominant_cycle_length', 34)} ATR({entry_config.get('atr_sl_length', 14)}x{entry_config.get('atr_sl_multiplier', 1.5)})", style={"color": "#ffdd00", "fontWeight": "bold", "fontSize": "11px", "marginRight": "10px"}),
         ]
-        for c in CONFIG.BASE_COINS:
-            lt = lt_all.get(c, {}) if isinstance(lt_all, dict) else {}
-            if not isinstance(lt, dict): lt = {}
-            le = lt.get("long_entry", False)
-            se = lt.get("short_entry", False)
-            tbl = lt.get("utbot_sig_bar_long")
-            tbs = lt.get("utbot_sig_bar_short")
-            lc = "#00ff88" if le else "#666"; sc = "#00ff88" if se else "#666"
-            lt_tri = "▲" if lt.get("utbot_sig_seen_long") else "△"
-            st_tri = "▼" if lt.get("utbot_sig_seen_short") else "▽"
-            ltp = lt.get("long_tp_dist_pct")
-            stp = lt.get("short_tp_dist_pct")
-            ltc = lt.get("long_tp_capped", False)
-            stc = lt.get("short_tp_capped", False)
-            bar_txt = ""
-            if tbl is not None: bar_txt += f"L@{tbl} "
-            if tbs is not None: bar_txt += f"S@{tbs} "
-            tp_txt = ""
-            if ltp is not None: tp_txt += f" LTP:{ltp:.2f}%"
-            if stp is not None: tp_txt += f" STP:{stp:.2f}%"
-            if lt.get("long_tp_reached"): tp_txt += " L-TP-AL-GEHAD"
-            if lt.get("short_tp_reached"): tp_txt += " S-TP-AL-GEHAD"
-            if ltc: tp_txt += " L-CAPPED↘SUPPLY"
-            if stc: tp_txt += " S-CAPPED↗DEMAND"
-            parts.append(html.Span(f"{c}: {lt_tri} {st_tri} {bar_txt}L({'OK' if le else 'no'}) S({'OK' if se else 'no'}){tp_txt}  ", style={"color": lc if le else sc, "fontWeight": "bold", "fontSize": "11px", "marginRight": "8px"}))
+        for coin in CONFIG.BASE_COINS:
+            tick = last_tick.get(coin, {}) if isinstance(last_tick, dict) else {}
+            if not isinstance(tick, dict):
+                tick = {}
+            long_entry = bool(tick.get("long_entry"))
+            short_entry = bool(tick.get("short_entry"))
+            signal = tick.get("signal_ts") or "-"
+            long_tp = tick.get("long_tp_ref")
+            short_tp = tick.get("short_tp_ref")
+            tp_text = ""
+            if long_tp is not None:
+                tp_text += f" LONG-TP=${format_price(coin, long_tp)}"
+            if short_tp is not None:
+                tp_text += f" SHORT-TP=${format_price(coin, short_tp)}"
+            parts.append(html.Span(f"{coin}: {'BUY' if long_entry else '-'} {'SELL' if short_entry else '-'} signaal={signal}{tp_text}  ", style={"color": "#00ff88" if long_entry or short_entry else "#888888", "fontWeight": "bold", "fontSize": "11px", "marginRight": "8px"}))
         return html.Div(parts, style={"backgroundColor": "#1a0a2a", "padding": "8px", "borderRadius": "6px", "border": "1px solid #aa44ff", "maxWidth": "1800px", "margin": "0 auto", "textAlign": "center"})
 
     @app.callback(Output("partial_tp_bar", "children"), Input("tick", "n_intervals"))
@@ -7050,7 +5186,6 @@ def create_dashboard(bot):
         l2 = ec.get("partial_tp_level_2", 0.50)
         rest = max(0.0, 1.0 - f1 - f2)
         takes = s.get("partial_takes", 0)
-        tp_caps = s.get("tp_capped_closes", 0)
         color = "#00ff88" if enabled else "#ff6666"
         lbl = "AAN" if enabled else "UIT"
         per_coin = ec.get("risk_per_trade_pct_per_coin", {}) or {}
@@ -7062,7 +5197,6 @@ def create_dashboard(bot):
             html.Span(f"TP2: {f2*100:.0f}% @ {l2*100:.0f}% naar TP | ", style={"color": "#ffdd00", "fontWeight": "bold", "fontSize": "12px"}),
             html.Span(f"TP3: {rest*100:.0f}% op TP (vast)", style={"color": "#88ff88", "fontWeight": "bold", "fontSize": "12px"}),
             html.Span(f" | partial-closes: {takes}", style={"color": "#ffaa44", "fontWeight": "bold", "fontSize": "12px"}),
-            html.Span(f" | TP-capped closes: {tp_caps}", style={"color": "#ffaa44", "fontWeight": "bold", "fontSize": "12px"}),
             html.Span(f" | RISK-OVERRIDE: {per_coin_txt}", style={"color": "#00ffff", "fontWeight": "bold", "fontSize": "12px"}),
         ]
         for p in st.get("positions", []):
@@ -7083,8 +5217,8 @@ def create_dashboard(bot):
         return html.Div(
             [
                 html.Span("X-Perps Margin: ", style={"color": "#88ddff", "fontWeight": "bold", "fontSize": "13px"}),
-                html.Span(f"{ec.get('margin_mode', 'isolated')} - max {ec.get('margin_max', 10)}x", style={"color": "#ffaa44", "fontWeight": "bold", "fontSize": "12px"}),
-                html.Span(f" | 5m ATR SL + TP 1:1.5", style={"color": "#00ffff", "fontWeight": "bold", "fontSize": "12px"}),
+                html.Span(f"{ec.get('margin_mode', 'isolated')} - max {st.get('margin_max', 10)}x", style={"color": "#ffaa44", "fontWeight": "bold", "fontSize": "12px"}),
+                html.Span(" | 5m ATR SL + TP 1:1.5", style={"color": "#00ffff", "fontWeight": "bold", "fontSize": "12px"}),
             ],
             style={"backgroundColor": "#0a2a1a", "padding": "8px", "borderRadius": "6px", "border": "1px solid #00ff88", "maxWidth": "1800px", "margin": "0 auto", "textAlign": "center"},
         )
@@ -7102,9 +5236,6 @@ def create_dashboard(bot):
         reset_color = "#00ff88" if reset_start else "#ff6666"
         reset_lbl = "JA (reset bij startup)" if reset_start else "NEE"
         cd = ec.get("cooldown_sec", 300)
-        max_age = ec.get("setup_max_age_bars", 8)
-        tp_cap = ec.get("tp_zone_cap_enabled", True)
-        tp_cap_col = "#00ff88" if tp_cap else "#ff6666"
         return html.Div(
             [
                 html.Span("RISICO: ", style={"color": "#88ddff", "fontWeight": "bold", "fontSize": "13px"}),
@@ -7129,14 +5260,13 @@ def create_dashboard(bot):
             sl = p.get("sl_price", 0.0)
             fictive = p.get("fictive_sl_at_entry", 0.0)
             tp = p.get("tp_price", 0.0)
-            capped = " [CAPPED]" if p.get("tp_capped") else ""
             be_tag = " [BE+MINW]" if p.get("be_sl_applied") else ""
             tr_tag = ""
             if p.get("trailing_active"):
                 tr_pk = p.get("trailing_peak_price", 0.0)
                 tr_tag = (f" [TRAIL pk=${tr_pk:,.6f}]" if tr_pk > 0 else " [TRAIL]")
             rows.append(html.Span(
-                f"{coin} {side}: SL ${sl:,.6f} ({p.get('sl_source', '?')}) | FICTIVE ${fictive:,.6f} | TP ${tp:,.6f}{capped}{be_tag}{tr_tag} | ",
+                f"{coin} {side}: SL ${sl:,.6f} ({p.get('sl_source', '?')}) | FICTIVE ${fictive:,.6f} | TP ${tp:,.6f}{be_tag}{tr_tag} | ",
                 style={"color": "#00ff88", "fontWeight": "bold", "fontSize": "12px", "marginRight": "10px"}))
         if not rows:
             rows = [html.Span("geen open posities", style={"color": "#888", "fontSize": "12px"})]
@@ -7149,61 +5279,25 @@ def create_dashboard(bot):
             style={"backgroundColor": "#0a2a2a", "padding": "8px", "borderRadius": "6px", "border": "1px solid #00ff88", "maxWidth": "1800px", "margin": "0 auto", "textAlign": "center"},
         )
 
-    @app.callback(Output("sl_zone30m_bar", "children"), Input("tick", "n_intervals"))
-    def update_sl_zone30m_status(_):
-        st = bot.get_status()
-        ec = st.get("entry_config", {})
+    @app.callback(Output("atr_sl_bar", "children"), Input("tick", "n_intervals"))
+    def update_atr_sl_status(_):
+        status = bot.get_status()
         rows = []
-        for coin, ts in bot.last_tick_status.items():
-            if not isinstance(ts, dict):
+        for coin, tick in (status.get("last_tick", {}) or {}).items():
+            if not isinstance(tick, dict):
                 continue
-            long_sl = ts.get("atr_sl_long_now")
-            short_sl = ts.get("atr_sl_short_now")
+            long_sl = tick.get("atr_sl_long_now")
+            short_sl = tick.get("atr_sl_short_now")
             if long_sl is not None or short_sl is not None:
-                txt = f"{coin}: "
+                text = f"{coin}: "
                 if long_sl is not None:
-                    txt += f"LONG ATR SL=${long_sl:.6f} "
+                    text += f"LONG ATR SL=${long_sl:.6f} "
                 if short_sl is not None:
-                    txt += f"SHORT ATR SL=${short_sl:.6f} "
-                rows.append(html.Span(txt + "| ",
-                                       style={"color": "#ffdd00", "fontWeight": "bold", "fontSize": "12px", "marginRight": "10px"}))
+                    text += f"SHORT ATR SL=${short_sl:.6f} "
+                rows.append(html.Span(text + "|", style={"color": "#ffdd00", "fontWeight": "bold", "fontSize": "12px", "marginRight": "10px"}))
         if not rows:
-            rows = [html.Span("geen 5m-data - ATR Stop Loss Finder wordt berekend zodra voldoende bars beschikbaar zijn", style={"color": "#888", "fontSize": "12px"})]
-        return html.Div(
-            [
-                html.Span("STOP-LOSS: ", style={"color": "#88ddff", "fontWeight": "bold", "fontSize": "13px"}),
-                html.Span("ATR STOP-LOSS FINDER ACTIEF", style={"color": "#00ff88", "fontWeight": "bold", "fontSize": "13px", "marginRight": "14px"}),
-                html.Span(f"LONG: low - {ec.get('atr_sl_multiplier', 1.5)} x ATR({ec.get('atr_sl_length', 14)}) | SHORT: high + {ec.get('atr_sl_multiplier', 1.5)} x ATR({ec.get('atr_sl_length', 14)}) | TP = 1,5 x risico", style={"color": "#22ff66", "fontWeight": "bold", "fontSize": "12px", "marginRight": "12px"}),
-                html.Span("Entry alleen op de gesloten 5m-signaalcandle | geen order als niet alle voorwaarden gelden", style={"color": "#ffaa44", "fontWeight": "bold", "fontSize": "12px", "marginRight": "12px"}),
-                *rows,
-            ],
-            style={"backgroundColor": "#0a1a2a", "padding": "8px", "borderRadius": "6px", "border": "1px solid #00ff88", "maxWidth": "1800px", "margin": "0 auto", "textAlign": "center"},
-        )
-
-    @app.callback(Output("ws_status_bar", "children"), Input("tick", "n_intervals"))
-    def update_ws_status(_):
-        st = bot.get_status()
-        ws = st.get("ws_info", {}) or {}
-        connected = bool(ws.get("connected")); url = ws.get("url", "") or ""
-        age = ws.get("last_msg_age_sec", -1)
-        symbols_seen = ws.get("symbols_seen", 0)
-        if connected and age >= 0 and age < 30:
-            color = "#00ff88"; txt = f"WS LIVE - {symbols_seen}/{len(CONFIG.BASE_COINS)} tickers, {age:.0f}s geleden"
-            border = "#22ff66"; bg = "#0a2a1a"
-        elif connected:
-            color = "#ffaa44"; txt = f"WS verbonden maar stil ({age:.0f}s)"
-            border = "#ffaa44"; bg = "#2a1a00"
-        else:
-            color = "#ffaa44"; txt = f"WS geen verbinding - REST-fallback"
-            border = "#ffaa44"; bg = "#2a1000"
-        return html.Div(
-            [
-                html.Span("WebSocket: ", style={"color": "#88ddff", "fontWeight": "bold", "fontSize": "13px"}),
-                html.Span(txt, style={"color": color, "fontWeight": "bold", "fontSize": "12px"}),
-                html.Span(f"  | URL: {url}", style={"color": "#aaa", "fontSize": "11px"}),
-            ],
-            style={"backgroundColor": bg, "padding": "6px", "borderRadius": "6px", "border": f"1px solid {border}", "maxWidth": "1800px", "margin": "0 auto", "textAlign": "center"},
-        )
+            rows = [html.Span("geen ATR-niveaus beschikbaar", style={"color": "#888", "fontSize": "12px"})]
+        return html.Div(rows, style={"backgroundColor": "#0a2a2a", "padding": "6px", "borderRadius": "6px", "maxWidth": "1800px", "margin": "0 auto", "textAlign": "center"})
 
     @app.callback(Output("mode_bar", "children"), Input("tick", "n_intervals"))
     def update_mode(_):
@@ -7227,7 +5321,6 @@ def create_dashboard(bot):
         day_pnl = st.get("realized_today", 0)
         day_pct = (day_pnl / day_eq) * 100 if day_eq else 0
         day_color = "#ff4444" if day_pct <= -st.get("max_daily_loss_pct", 0.03) * 100 else ("#2ecc71" if day_pct >= 0 else "#ffaa44")
-        tp_caps = s.get("tp_capped_closes", 0)
         return html.Div([
             html.Span(f"Mode: {st['mode']}  ", style={"color": "#9b59b6" if st['mode']=="PAPER" else "#e67e22", "fontSize": "13px", "fontWeight": "bold"}),
             html.Span(f"Balance: ${st['balance']:.2f}  ", style={"color": "#00ff88", "fontSize": "13px"}),
@@ -7238,7 +5331,6 @@ def create_dashboard(bot):
             html.Span(f"PnL: ${s['net_pnl']:.4f}  ", style={"color": "#2ecc71" if s["net_pnl"] >= 0 else "#ff4444", "fontSize": "13px", "fontWeight": "bold"}),
             html.Span(f"Dag: ${day_pnl:.2f} ({day_pct:+.2f}%)  ", style={"color": day_color, "fontSize": "13px", "fontWeight": "bold"}),
             html.Span(f"Fees: ${s['total_fees']:.4f}", style={"color": "#ffaa44", "fontSize": "12px"}),
-            html.Span(f"  TP-caps: {tp_caps}", style={"color": "#00ffff", "fontSize": "12px", "fontWeight": "bold"}),
         ])
 
     def _make_lev_cb(coin):
@@ -7291,115 +5383,59 @@ def create_dashboard(bot):
         _make_coin_card_cb(c)
 
     def _coin_card_update(coin, _, relayout=None, pin=None, zoom_saved=None):
-        st = bot.get_status()
-        lt_all = st.get("last_tick", {}) or {}
-        lt = lt_all.get(coin, {}) if isinstance(lt_all, dict) else {}
-        if not isinstance(lt, dict): lt = {}
-        pos = None
-        for p in st["positions"]:
-            if p["coin"] == coin: pos = p; break
-        price = lt.get("price", 0)
-        utbot_stop = lt.get("utbot_stop", 0)
-        wt1_now = lt.get("wt1_now", 0)
-        tbl = lt.get("utbot_sig_bar_long")
-        tbs = lt.get("utbot_sig_bar_short")
-        ltp = lt.get("long_tp_ref")
-        stp = lt.get("short_tp_ref")
-        ltpc = lt.get("long_setup_consumed", False)
-        stpc = lt.get("short_setup_consumed", False)
-        cd_rem = lt.get("cooldown_remaining_sec", 0) or 0
-        ltc = lt.get("long_tp_capped", False)
-        stc = lt.get("short_tp_capped", False)
-
-        if pos:
-            side_txt = pos["side"]
-            side_color = "#2ecc71" if pos["side"] == "LONG" else "#e74c3c"
+        status = bot.get_status()
+        last_tick = status.get("last_tick", {}) or {}
+        tick = last_tick.get(coin, {}) if isinstance(last_tick, dict) else {}
+        if not isinstance(tick, dict):
+            tick = {}
+        position = next((item for item in status["positions"] if item["coin"] == coin), None)
+        price = tick.get("price", 0)
+        if position:
+            side_text = position["side"]
+            side_color = "#2ecc71" if position["side"] == "LONG" else "#e74c3c"
             side_style = {"fontSize": "11px", "fontWeight": "bold", "marginRight": "8px", "color": side_color}
         else:
-            side_txt = "-"
+            side_text = "-"
             side_style = {"fontSize": "11px", "marginRight": "8px", "color": "#666"}
+        price_text = f"${format_price(coin, price)}" if price else "-"
+        sl_text = ""
+        if position:
+            sl_text = f"SL=${format_price(coin, position['sl_price'])} ({position.get('sl_source', '?')}) | TP=${format_price(coin, position['tp_price'])}"
+            if position.get("be_sl_applied"):
+                sl_text += " | BE+MINW"
+            if position.get("trailing_active"):
+                sl_text += " | TRAIL"
+        rsi_now = tick.get("rsi_now")
+        rsi_low = tick.get("rsi_low_band_now")
+        rsi_high = tick.get("rsi_high_band_now")
+        trend = int(tick.get("ema_trend", 0) or 0)
+        trend_text = "BULLISH" if trend > 0 else ("BEARISH" if trend < 0 else "NEUTRAAL")
 
-        price_txt = f"${format_price(coin, price)}" if price else "-"
-
-        sl_trail_txt = ""
-        if pos:
-            sl_trail_txt = f"SL=${format_price(coin, pos['sl_price'])} ({pos.get('sl_source', '?')})"
-            if pos.get("be_sl_applied"):
-                sl_trail_txt += " | BE+MINW"
-            if pos.get("trailing_active"):
-                tr_pk = pos.get("trailing_peak_price", 0.0)
-                if tr_pk > 0:
-                    sl_trail_txt += f" | TRAIL pk=${format_price(coin, tr_pk)}"
-                else:
-                    sl_trail_txt += " | TRAIL"
-            if pos.get("tp_capped"):
-                sl_trail_txt += f" | TP-CAP ({pos.get('tp_cap_reason', '?')})"
-
-        rsi_now = lt.get("rsi_now")
-        rsi_low = lt.get("rsi_low_band_now")
-        rsi_high = lt.get("rsi_high_band_now")
-        ema_trend = int(lt.get("ema_trend", 0) or 0)
-        trend_txt = "BULLISH" if ema_trend > 0 else ("BEARISH" if ema_trend < 0 else "NEUTRAAL")
-
-        def _fmt(value):
+        def fmt(value):
             return f"{value:.2f}" if value is not None else "-"
 
-        def _price(value):
+        def price_fmt(value):
             return format_price(coin, value) if value is not None else "-"
 
         body_parts = [
-            html.Div(f"EMA 100/200: {trend_txt} | ATR SL long=${_price(lt.get('atr_sl_long_now'))} short=${_price(lt.get('atr_sl_short_now'))} | "
-                     f"L@{tbl if tbl is not None else '-'} S@{tbs if tbs is not None else '-'}",
-                     style={"color": "#00ffff", "fontWeight": "bold"}),
-            html.Div(f"RSI Cyclic (34): {_fmt(rsi_now)} | lower={_fmt(rsi_low)} upper={_fmt(rsi_high)} | "
-                     f"oversold={lt.get('rsi_oversold', False)} overbought={lt.get('rsi_overbought', False)}",
-                     style={"color": "#ffdd00"}),
+            html.Div(f"EMA {CONFIG.RIPSTER_SHORT_EMA}/{CONFIG.RIPSTER_LONG_EMA}: {trend_text} | ATR SL long=${price_fmt(tick.get('atr_sl_long_now'))} short=${price_fmt(tick.get('atr_sl_short_now'))}", style={"color": "#00ffff", "fontWeight": "bold"}),
+            html.Div(f"RSI Cyclic ({CONFIG.RSI_DOMINANT_CYCLE_LENGTH}): {fmt(rsi_now)} | lower={fmt(rsi_low)} upper={fmt(rsi_high)} | oversold={tick.get('rsi_oversold', False)} overbought={tick.get('rsi_overbought', False)}", style={"color": "#ffdd00"}),
         ]
-        if cd_rem > 0:
-            body_parts.append(html.Div(
-                f"COOLDOWN: {int(cd_rem)}s resterend",
-                style={"color": "#ffaa44", "fontWeight": "bold", "fontSize": "10px"}))
-        if sl_trail_txt:
-            body_parts.append(html.Div(sl_trail_txt.strip(" |"),
-                                        style={"color": "#00ff88", "fontWeight": "bold", "fontSize": "10px"}))
-        ltpr = lt.get("long_tp_reached", False)
-        stpr = lt.get("short_tp_reached", False)
-        if ltp is not None:
-            cap_txt = " [CAPPED↘SUPPLY]" if ltc else ""
-            if ltpr:
-                cons_txt = " SETUP VERBRUIKT (prijs al >= TP geweest sinds signaal)"
-            elif ltpc:
-                cons_txt = " GEEN ENTRY (RSI-setup of bullish candle niet geldig)"
-            else:
-                cons_txt = " SETUP ACTIEF"
-            body_parts.append(html.Div(
-                f"LONG TP(vast){cap_txt}: ${format_price(coin, ltp)} {cons_txt}",
-                style={"color": "#ff8888" if (ltpc or ltpr) else "#88ff88",
-                       "fontWeight": "bold", "fontSize": "10px"}))
-        if stp is not None:
-            cap_txt = " [CAPPED↗DEMAND]" if stc else ""
-            if stpr:
-                cons_txt = " SETUP VERBRUIKT (prijs al <= TP geweest sinds signaal)"
-            elif stpc:
-                cons_txt = " GEEN ENTRY (RSI-setup of bearish candle niet geldig)"
-            else:
-                cons_txt = " SETUP ACTIEF"
-            body_parts.append(html.Div(
-                f"SHORT TP(vast){cap_txt}: ${format_price(coin, stp)} {cons_txt}",
-                style={"color": "#ff8888" if (stpc or stpr) else "#88ff88",
-                       "fontWeight": "bold", "fontSize": "10px"}))
-        body_parts.append(html.Div(
-            f"LONG: {'OK' if lt.get('long_entry') else 'no'} | "
-            f"SHORT: {'OK' if lt.get('short_entry') else 'no'} | "
-            "(entry alleen op gesloten 5m-signaalcandle | EMA-wolk + RSI cyclus + candle)",
-            style={"color": "#ff66ff", "fontWeight": "bold"}))
+        cooldown = tick.get("cooldown_remaining_sec", 0) or 0
+        if cooldown > 0:
+            body_parts.append(html.Div(f"COOLDOWN: {int(cooldown)}s resterend", style={"color": "#ffaa44", "fontWeight": "bold", "fontSize": "10px"}))
+        if sl_text:
+            body_parts.append(html.Div(sl_text, style={"color": "#00ff88", "fontWeight": "bold", "fontSize": "10px"}))
+        long_tp = tick.get("long_tp_ref")
+        short_tp = tick.get("short_tp_ref")
+        if long_tp is not None:
+            body_parts.append(html.Div(f"LONG TP: ${format_price(coin, long_tp)} | entry={'OK' if tick.get('long_entry') else 'no'}", style={"color": "#88ff88", "fontWeight": "bold", "fontSize": "10px"}))
+        if short_tp is not None:
+            body_parts.append(html.Div(f"SHORT TP: ${format_price(coin, short_tp)} | entry={'OK' if tick.get('short_entry') else 'no'}", style={"color": "#88ff88", "fontWeight": "bold", "fontSize": "10px"}))
+        body_parts.append(html.Div("Entry alleen op gesloten 5m-signaalcandle: EMA-wolk + RSI-cyclus + candle", style={"color": "#ff66ff", "fontWeight": "bold"}))
         body = html.Div(body_parts)
-
-        skip_reasons = lt.get("skip_reasons", []) or []
-        diag_parts = []
-        if skip_reasons:
-            diag_parts.append(html.Div("SKIP " + " | ".join(skip_reasons), style={"color": "#ffaa44", "fontSize": "10px", "fontWeight": "bold"}))
-        diag = html.Div(diag_parts) if diag_parts else html.Div("-", style={"color": "#666", "fontSize": "10px"})
+        skip_reasons = tick.get("skip_reasons", []) or []
+        diag = html.Div("SKIP " + " | ".join(skip_reasons), style={"color": "#ffaa44", "fontSize": "10px", "fontWeight": "bold"}) if skip_reasons else html.Div("-", style={"color": "#666", "fontSize": "10px"})
 
         if HAS_PLOTLY:
             view = zoom_saved or {}
@@ -7410,25 +5446,24 @@ def create_dashboard(bot):
             pinned = isinstance(pin, (list, tuple)) and "pin" in pin
             if not pinned:
                 view = {}
-
             with bot._df_cache_lock:
-                df_c = bot._df_cache.get(coin)
-                an_c = bot._analysis_cache.get(coin)
-            pos_obj = bot.get_position(coin)
-            fig = go.Figure()
+                df_candidate = bot._df_cache.get(coin)
+                analysis_candidate = bot._analysis_cache.get(coin)
+            position_obj = bot.get_position(coin)
+            figure = go.Figure()
             try:
-                if df_c is not None and len(df_c) >= CONFIG.CHART_MIN_RENDER_ROWS:
-                    fig = build_interactive_figure(coin, df_c, an_c or {}, pos_obj,
-                                                   view if pinned else None)
-            except Exception as e:
-                log.error(f"[plotly chart] {coin}: {type(e).__name__}: {e}")
-            return side_txt, side_style, price_txt, body, diag, fig, view
-        else:
-            chart_src = bot.get_chart_image_safe(coin)
-            if not chart_src:
-                try: chart_src = CHART_RENDERER._render_minimal(coin)
-                except Exception: chart_src = ""
-            return side_txt, side_style, price_txt, body, diag, chart_src
+                if df_candidate is not None and len(df_candidate) >= CONFIG.CHART_MIN_RENDER_ROWS:
+                    figure = build_interactive_figure(coin, df_candidate, analysis_candidate or {}, position_obj, view if pinned else None)
+            except Exception as exc:
+                log.error(f"[plotly chart] {coin}: {type(exc).__name__}: {exc}")
+            return side_text, side_style, price_text, body, diag, figure, view
+        chart_source = bot.get_chart_image_safe(coin)
+        if not chart_source:
+            try:
+                chart_source = CHART_RENDERER._render_minimal(coin)
+            except Exception:
+                chart_source = ""
+        return side_text, side_style, price_text, body, diag, chart_source
 
     def _make_save_cb(coin):
         @app.callback(
@@ -7509,16 +5544,6 @@ def create_dashboard(bot):
             tp1_str = f"${format_price(coin, tp1_p)}" if tp1_p else "-"
             tp2_str = f"${format_price(coin, tp2_p)}" if tp2_p else "-"
 
-            tp_cap_str = "-"
-            if p.get("tp_capped"):
-                cap_r = p.get("tp_cap_reason", "") or ""
-                if cap_r == "TP_CAPPED_BELOW_SUPPLY30M":
-                    tp_cap_str = "CAPPED↘SUPPLY"
-                elif cap_r == "TP_CAPPED_ABOVE_DEMAND30M":
-                    tp_cap_str = "CAPPED↗DEMAND"
-                else:
-                    tp_cap_str = cap_r or "CAPPED"
-
             ptags = []
             if p.get("tp1_done"): ptags.append("TP1")
             if p.get("tp2_done"): ptags.append("TP2")
@@ -7538,7 +5563,6 @@ def create_dashboard(bot):
                 "tp1_price": tp1_str,
                 "tp2_price": tp2_str,
                 "tp": f"${format_price(coin, p['tp_price'])}",
-                "tp_cap": tp_cap_str,
                 "tpdist": f"{tpd*100:.3f}%" if tpd > 0 else "-",
                 "tri": f"{tri}b" if tri > 0 else "-",
                 "rr": f"1:{p['rr']:.1f}",
@@ -7566,16 +5590,13 @@ def create_dashboard(bot):
             seen_closed.add(dedup_key)
             coin = t["coin"]
             tri = t.get("signal_bar_offset", 0)
-            tp_cap_str = "-"
-            if t.get("tp_capped"):
-                tp_cap_str = "CAPPED"
             rows.append({
                 "coin": coin, "side": t["side"],
                 "entry": f"${format_price(coin, t['entry_price'])}",
                 "exit": f"${format_price(coin, t['exit_price'])}",
                 "pnl": f"${t['realized_pnl']:.4f}",
                 "fees": f"${t['fees']:.4f}",
-                "reason": t["exit_reason"], "tp_cap": tp_cap_str,
+                "reason": t["exit_reason"],
                 "reduceonly": "JA" if t.get("reduce_only_close", False) else "nee",
                 "entryreason": t.get("entry_reason", "-") or "-",
                 "tri": f"{tri}b" if tri > 0 else "-",
@@ -7628,7 +5649,7 @@ def create_dashboard(bot):
 def main():
     print("=" * 70)
     print("  5m Scalping: Ripster EMA Clouds + RSI Cyclic Smoothed + ATR Stop Loss Finder")
-    print("  Dashboard en OKX X-Perps order-/risicocontroles behouden uit Fluidkosten2d.py")
+    print("  Dashboard en OKX X-Perps order-/risicocontroles behouden")
     print(f"  Timeframe    : {CONFIG.TF} (alleen gesloten signaalcandles)")
     print(f"  EMA cloud    : short EMA={CONFIG.RIPSTER_SHORT_EMA}, long EMA={CONFIG.RIPSTER_LONG_EMA}; cloud 2/3 uit")
     print(f"  RSI          : Cyclic Smoothed, Dominant Cycle Length={CONFIG.RSI_DOMINANT_CYCLE_LENGTH}, bands=10%/90% over 2 cycli")
