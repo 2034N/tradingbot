@@ -26,6 +26,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Compile Python files
-        run: python -m py_compile Scalp7b.py tests/test_scalp7b.py
+        run: python -m compileall -q Scalp7b.py fluidtrades_smc.py tests
       - name: Run unit tests
         run: python -m unittest discover -s tests -v

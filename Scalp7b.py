@@ -7,6 +7,7 @@ Strategy:
 - Average True Range Stop-Loss Finder (ATR Stop Loss Finder): ATR 14, multiplier 1.5; long=low-distance, short=high+distance.
 - Entries only on closed 5m candles after the RSI band/extreme recovery; take-profit=1.5R.
 - v211: adaptive band setups, one-hour entry-signature TTL, persistent duplicate-entry guards and an enabled cost gate.
+- v212: FluidTrades SMC Lite supply/demand zones on closed 30m candles as an additional entry filter.
 
 The existing Dash dashboard, charts, position tables and OKX risk controls are retained.
 """
@@ -97,6 +98,8 @@ from urllib.parse import urlencode
 
 import numpy as np
 import pandas as pd
+
+from fluidtrades_smc import analyse_smc_30m, evaluate_smc_entry
 
 import matplotlib
 matplotlib.use("Agg")
@@ -337,6 +340,16 @@ ENTRY_SIGNATURE_TTL_SEC = max(0, int(_env_clean("ENTRY_SIGNATURE_TTL_SEC", "3600
 RSI_ADAPTIVE_BANDS_ENABLED = _env_clean(
     "RSI_ADAPTIVE_BANDS_ENABLED", "True").lower() == "true"
 
+SMC_FILTER_ENABLED = _env_clean("SMC_FILTER_ENABLED", "True").lower() == "true"
+SMC_REQUIRE_CONFIRMATION = _env_clean(
+    "SMC_REQUIRE_CONFIRMATION", "True").lower() == "true"
+SMC_FETCH_LIMIT = max(60, int(_env_clean("SMC_FETCH_LIMIT", "1000")))
+SMC_CACHE_TTL_SEC = max(60, int(_env_clean("SMC_CACHE_TTL_SEC", "900")))
+SMC_SWING_LENGTH = max(1, int(_env_clean("SMC_SWING_LENGTH", "10")))
+SMC_HISTORY_TO_KEEP = max(1, int(_env_clean("SMC_HISTORY_TO_KEEP", "20")))
+SMC_BOX_WIDTH = max(0.1, float(_env_clean("SMC_BOX_WIDTH", "2.5")))
+SMC_ZONE_BUFFER_ATR = max(0.0, float(_env_clean("SMC_ZONE_BUFFER_ATR", "1.0")))
+
 # v188: GF-touch-exit verwijderd (legacy v183); exits lopen uitsluitend via
 # TP/SL, partial-TP, BE-SL en trailing stop.
 
@@ -405,6 +418,14 @@ class Config:
         self.RIPSTER_LONG_EMA = max(self.RIPSTER_SHORT_EMA + 1, int(_env_clean("RIPSTER_LONG_EMA", "200")))
         self.RSI_DOMINANT_CYCLE_LENGTH = max(10, int(_env_clean("RSI_DOMINANT_CYCLE_LENGTH", "34")))
         self.RSI_ADAPTIVE_BANDS_ENABLED = RSI_ADAPTIVE_BANDS_ENABLED
+        self.SMC_FILTER_ENABLED = SMC_FILTER_ENABLED
+        self.SMC_REQUIRE_CONFIRMATION = SMC_REQUIRE_CONFIRMATION
+        self.SMC_FETCH_LIMIT = SMC_FETCH_LIMIT
+        self.SMC_CACHE_TTL_SEC = SMC_CACHE_TTL_SEC
+        self.SMC_SWING_LENGTH = SMC_SWING_LENGTH
+        self.SMC_HISTORY_TO_KEEP = SMC_HISTORY_TO_KEEP
+        self.SMC_BOX_WIDTH = SMC_BOX_WIDTH
+        self.SMC_ZONE_BUFFER_ATR = SMC_ZONE_BUFFER_ATR
         self.ATR_SL_LENGTH = max(1, int(_env_clean("ATR_SL_LENGTH", "14")))
         self.ATR_SL_MULTIPLIER = max(0.1, float(_env_clean("ATR_SL_MULTIPLIER", "1.5")))
 
@@ -505,7 +526,7 @@ class Config:
         self.BALANCE_REFRESH_SEC = 15
 
         self.OHLC_TTL = {
-            "1m": 30, "5m": 60, "15m": 120, "30m": 90,
+            "1m": 30, "5m": 60, "15m": 120, "30m": SMC_CACHE_TTL_SEC,
             "1H": 300, "4H": 900, "12H": 1800, "1D": 3600,
         }
 
@@ -1128,8 +1149,8 @@ class OHLCache:
         self._lock = threading.RLock()
         self._inflight = {}
 
-    def get(self, symbol_rest, tf, fetch_fn):
-        key = (symbol_rest, tf)
+    def get(self, symbol_rest, tf, fetch_fn, limit=None):
+        key = (symbol_rest, tf, limit)
         ttl = CONFIG.OHLC_TTL.get(str(tf), 60)
         now = time.time()
         with self._lock:
@@ -1582,7 +1603,7 @@ def save_state(bot):
         with bot.lock:
             state = {
                 "saved_at": ams_now().isoformat(),
-                "version": "v5m-ripster-ema-cloud-rsi-cyclic-atr-sl-v211",
+                "version": "v5m-ripster-ema-cloud-rsi-cyclic-atr-sl-v212-smc30m",
                 "paper_balance": bot.paper_balance,
                 "live_balance": bot.live_balance,
                 "mode": bot.mode,
@@ -2025,10 +2046,12 @@ class OKXExchange:
         }
         return m.get(str(interval), "1H")
 
-    def fetch_ohlcv(self, instId, interval, limit=300):
+    def fetch_ohlcv(self, instId, interval, limit=300, before=None):
         bar = self._tf_okx(interval)
-        data = self._public_get("/api/v5/market/candles",
-                                {"instId": instId, "bar": bar, "limit": min(limit, 300)})
+        params = {"instId": instId, "bar": bar, "limit": min(limit, 300)}
+        if before is not None:
+            params["before"] = str(int(before))
+        data = self._public_get("/api/v5/market/candles", params)
         if not data or data.get("code") != "0":
             return []
         rows = data.get("data", []) or []
@@ -2046,6 +2069,28 @@ class OKXExchange:
                 continue
         out.sort(key=lambda r: r[0])
         return out[-limit:]
+
+    def fetch_ohlcv_history(self, instId, interval, limit=1000):
+        limit = max(1, int(limit))
+        collected: Dict[int, List[Any]] = {}
+        before = None
+        while len(collected) < limit:
+            batch_limit = min(300, limit - len(collected))
+            rows = self.fetch_ohlcv(instId, interval, limit=batch_limit, before=before)
+            if not rows:
+                break
+            new_rows = [row for row in rows if row[0] not in collected]
+            if not new_rows:
+                break
+            for row in new_rows:
+                collected[int(row[0])] = row
+            oldest = min(int(row[0]) for row in rows)
+            if before is not None and oldest >= before:
+                break
+            before = oldest
+            if len(rows) < batch_limit:
+                break
+        return [collected[ts] for ts in sorted(collected)][-limit:]
 
     def fetch_ticker_price(self, instId):
         data = self._public_get("/api/v5/market/ticker", {"instId": instId})
@@ -2639,7 +2684,10 @@ def make_exchange():
 
 def _fetch_df_one_symbol(ex, instId, tf, limit=300):
     try:
-        o = ex.fetch_ohlcv(instId, tf, limit=limit)
+        if limit > 300:
+            o = ex.fetch_ohlcv_history(instId, tf, limit=limit)
+        else:
+            o = ex.fetch_ohlcv(instId, tf, limit=limit)
         if not o:
             return None
         df = pd.DataFrame(o, columns=["ts", "open", "high", "low", "close", "volume"])
@@ -2658,7 +2706,7 @@ def fetch_df_cached_multi(ex, coin, tf, limit=300):
         return None, None
     def _fetch():
         return _fetch_df_one_symbol(ex, inst_id, tf, limit)
-    df = OHLC_CACHE.get(inst_id, tf, _fetch)
+    df = OHLC_CACHE.get(inst_id, tf, _fetch, limit=limit)
     if df is not None and len(df) > 0:
         return df, inst_id
     return None, None
@@ -3423,6 +3471,8 @@ class TradingBot:
                  f"EXIT=TP/SL (partial-TP + BE-SL + trailing) - "
                  f"CHARTS={'plotly interactief' if HAS_PLOTLY else 'matplotlib PNG'} - "
                  f"MAX_POS={config.MAX_POSITIONS} - "
+                 f"SMC30M={'AAN' if config.SMC_FILTER_ENABLED else 'UIT'} "
+                 f"(bevestiging={'AAN' if config.SMC_REQUIRE_CONFIRMATION else 'UIT'}) - "
                  f"COINS={config.BASE_COINS}")
 
         threading.Thread(target=self._warmup, daemon=True).start()
@@ -4302,6 +4352,20 @@ class TradingBot:
         self._record_skip(coin, f"{direction} reeds geentrant op deze signaal-bar")
         return True
 
+    def _smc_analysis(self, coin):
+        if not self.cfg.SMC_FILTER_ENABLED:
+            return {"ok": True, "disabled": True, "error": ""}
+        df_30m, _ = fetch_df_cached_multi(
+            self.ex, coin, "30m", limit=self.cfg.SMC_FETCH_LIMIT)
+        if df_30m is None:
+            return {"ok": False, "error": "geen 30m data voor SMC"}
+        return analyse_smc_30m(
+            df_30m,
+            swing_length=self.cfg.SMC_SWING_LENGTH,
+            history_of_demand_to_keep=self.cfg.SMC_HISTORY_TO_KEEP,
+            box_width=self.cfg.SMC_BOX_WIDTH,
+        )
+
     def _tick_coin(self, coin):
         df_1h, sym1h = fetch_df_cached_multi(self.ex, coin, self.cfg.TF, self.cfg.FETCH_LIMIT)
 
@@ -4336,6 +4400,35 @@ class TradingBot:
         ok = bool(entry.get("ok"))
         long_entry = bool(entry.get("long_entry")) if ok else False
         short_entry = bool(entry.get("short_entry")) if ok else False
+        raw_long_entry = long_entry
+        raw_short_entry = short_entry
+
+        smc = self._smc_analysis(coin)
+        smc_reasons = []
+        if self.cfg.SMC_FILTER_ENABLED and (raw_long_entry or raw_short_entry):
+            if not smc.get("ok"):
+                long_entry = False
+                short_entry = False
+                smc_reasons.append(smc.get("error") or "SMC 30m data niet beschikbaar")
+            else:
+                if raw_long_entry:
+                    smc_long = evaluate_smc_entry(
+                        smc, price, "LONG",
+                        require_confirmation=self.cfg.SMC_REQUIRE_CONFIRMATION,
+                        buffer_atr=self.cfg.SMC_ZONE_BUFFER_ATR,
+                    )
+                    if not smc_long.get("allowed"):
+                        long_entry = False
+                        smc_reasons.append(f"LONG: {smc_long.get('reason')}")
+                if raw_short_entry:
+                    smc_short = evaluate_smc_entry(
+                        smc, price, "SHORT",
+                        require_confirmation=self.cfg.SMC_REQUIRE_CONFIRMATION,
+                        buffer_atr=self.cfg.SMC_ZONE_BUFFER_ATR,
+                    )
+                    if not smc_short.get("allowed"):
+                        short_entry = False
+                        smc_reasons.append(f"SHORT: {smc_short.get('reason')}")
 
         if self.mode == "LIVE" and not self.cfg.ALLOW_LIVE_SHORT:
             short_entry = False
@@ -4351,6 +4444,8 @@ class TradingBot:
         roundtrip_now = get_roundtrip_cost_pct(coin)
 
         skip_reasons = []
+        if not long_entry and not short_entry:
+            skip_reasons.extend(smc_reasons)
         if not self.auto_trade:
             skip_reasons.append("auto_trade OFF")
         else:
@@ -4397,6 +4492,10 @@ class TradingBot:
             "ts": time.time(),
             "price": price,
             "entry": entry,
+            "smc": smc,
+            "smc_reasons": smc_reasons,
+            "smc_filter_enabled": self.cfg.SMC_FILTER_ENABLED,
+            "smc_require_confirmation": self.cfg.SMC_REQUIRE_CONFIRMATION,
             "has_position": pos is not None,
             "min_tp_pct": get_min_tp_distance_pct(coin) * 100,
             "slippage": slip_now,
@@ -5799,10 +5898,20 @@ class TradingBot:
                 "setup_max_age_bars": self.cfg.SETUP_MAX_AGE_BARS,
                 "signature_ttl_sec": self.cfg.ENTRY_SIGNATURE_TTL_SEC,
                 "rsi_adaptive_bands_enabled": self.cfg.RSI_ADAPTIVE_BANDS_ENABLED,
+                "smc_30m_filter": {
+                    "enabled": self.cfg.SMC_FILTER_ENABLED,
+                    "require_confirmation": self.cfg.SMC_REQUIRE_CONFIRMATION,
+                    "fetch_limit": self.cfg.SMC_FETCH_LIMIT,
+                    "cache_ttl_sec": self.cfg.SMC_CACHE_TTL_SEC,
+                    "swing_length": self.cfg.SMC_SWING_LENGTH,
+                    "history_to_keep": self.cfg.SMC_HISTORY_TO_KEEP,
+                    "box_width": self.cfg.SMC_BOX_WIDTH,
+                    "zone_buffer_atr": self.cfg.SMC_ZONE_BUFFER_ATR,
+                },
                 "dashboard_port": self.cfg.DASHBOARD_PORT,
                 "api_key_present": bool(self.ex.apiKey),
                 "api_keys_valid": API_KEYS_VALID,
-                "signature_version": "v5m-scalping-ripster-100-200-rsi-cyclic-34-atr-sl-14-1.5-v211",
+                "signature_version": "v5m-scalping-ripster-100-200-rsi-cyclic-34-atr-sl-14-1.5-v212-smc30m",
             },
         }
 
@@ -6556,6 +6665,17 @@ def create_dashboard(bot):
                      f"oversold={lt.get('rsi_oversold', False)} overbought={lt.get('rsi_overbought', False)}",
                      style={"color": "#ffdd00"}),
         ]
+        if lt.get("smc_filter_enabled"):
+            smc = lt.get("smc") or {}
+            if smc.get("ok"):
+                smc_txt = (f"SMC 30m: {len(smc.get('supply_zones', []))} supply / "
+                           f"{len(smc.get('demand_zones', []))} demand | ATR={_fmt(smc.get('atr'))}")
+            else:
+                smc_txt = f"SMC 30m: {smc.get('error', 'data ontbreekt')}"
+            if lt.get("smc_reasons"):
+                smc_txt += " | " + " | ".join(lt["smc_reasons"])
+            body_parts.append(html.Div(
+                smc_txt, style={"color": "#88aaff", "fontSize": "10px"}))
         if cd_rem > 0:
             body_parts.append(html.Div(
                 f"COOLDOWN: {int(cd_rem)}s resterend",
