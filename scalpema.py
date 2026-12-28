@@ -328,7 +328,7 @@ TRAILING_ACTIVATION_R         = float(_env_clean("TRAILING_ACTIVATION_R", "1.0")
 TRAILING_ATR_MULT             = float(_env_clean("TRAILING_ATR_MULT", "1.0"))
 TRAILING_STOP_MIN_STEP_PCT    = float(_env_clean("TRAILING_STOP_MIN_STEP_PCT", "0.0005"))
 
-RESET_DAILY_STOP_ON_START = _env_clean("RESET_DAILY_STOP_ON_START", "True").lower() == "true"
+RESET_DAILY_STOP_ON_START = _env_clean("RESET_DAILY_STOP_ON_START", "False").lower() == "true"
 
 COOLDOWN_SEC = int(_env_clean("COOLDOWN_SEC", "300"))  # v197: 5 minuten na close (was 3600)
 # v198: entry-signature verloopt na deze tijd (0 = geen TTL, blokkeert dan
@@ -2336,28 +2336,12 @@ class OKXExchange:
 
     def clamp_oco_prices(self, coin, close_side, tp, sl, ref_price,
                          min_gap_pct=0.0015):
+        # v210 FIX 4: GEEN stille prijscorrecties meer.
+        # Alleen quantizeren naar tick-grootte; bij ongeldige prijzen
+        # wordt de caller een expliciete fout returnen (geen silent clampen).
         tp = quantize_price(coin, float(tp))
         sl = quantize_price(coin, float(sl))
-        gap = max(min_gap_pct, 0.0)
-        if ref_price is None or ref_price <= 0:
-            return tp, sl, ref_price
-        ref = float(ref_price)
-
-        if close_side == "sell":
-            tp_min = quantize_price(coin, ref * (1.0 + gap))
-            sl_max = quantize_price(coin, ref * (1.0 - gap))
-            if tp <= ref:
-                tp = tp_min
-            if sl >= ref:
-                sl = sl_max
-        else:
-            tp_max = quantize_price(coin, ref * (1.0 - gap))
-            sl_min = quantize_price(coin, ref * (1.0 + gap))
-            if tp >= ref:
-                tp = tp_max
-            if sl <= ref:
-                sl = sl_min
-        return tp, sl, ref
+        return tp, sl, ref_price
 
     def _oco_side_ok(self, close_side, last, tp, sl):
         if last is None or last <= 0:
@@ -2406,17 +2390,8 @@ class OKXExchange:
             return {"ok": False, "error": self._last_order_error or "no_response",
                     "tp_used": tp, "sl_used": sl, "last": ref}
         if resp.get("code") != "0":
-            fresh = self.fetch_ticker_price(instId)
-            if fresh and fresh != ref:
-                tp2, sl2, _ = self.clamp_oco_prices(coin, side, tp, sl, fresh)
-                if (tp2, sl2) != (tp, sl) and self._oco_side_ok(side, fresh, tp2, sl2):
-                    body["tpTriggerPx"] = _fmt(tp2)
-                    body["slTriggerPx"] = _fmt(sl2)
-                    resp = self._private("POST", "/api/v5/trade/order-algo",
-                                         body=body, tag="algo")
-                    if resp and resp.get("code") == "0":
-                        return {"ok": True, "result": resp,
-                                "tp_used": tp2, "sl_used": sl2, "last": fresh}
+            # v210 FIX 4: GEEN stille retry met gecorrigeerde prijzen.
+            # Expliciete fout returnen zodat de caller kan beslissen.
             err = resp.get("data") or resp
             return {"ok": False, "error": err, "resp": resp,
                     "tp_used": tp, "sl_used": sl, "last": ref}
@@ -3390,7 +3365,9 @@ class TradingBot:
                 log.error(f"Reconciliation fout: {e}")
                 self.reconcile_report = {"error": str(e)}
 
-        self._reset_daily_stop()
+        # v210 FIX 6: DAGSTOP wordt NIET meer gereset bij herstart.
+        # De dagstop reset ONLY bij een nieuwe kalenderdag (AMS) via
+        # _check_daily_reset, niet bij opstarten of mode-switch.
 
         per_coin_risk_txt = ", ".join(
             f"{c}={p*100:.2f}%" for c, p in self.cfg.RISK_PER_TRADE_PCT_PER_COIN.items()
@@ -3413,7 +3390,7 @@ class TradingBot:
                  f"RISK={config.RISK_PER_TRADE_PCT*100:.2f}%/trade - "
                  f"RISK-OVERRIDE=[{per_coin_risk_txt}] - "
                  f"MIN_NET={config.MIN_NET_PROFIT_PCT*100:.2f}% - "
-                 f"DAGSTOP=GERESET - "
+                 f"DAGSTOP=BEHOUDEN (reset alleen bij nieuwe dag) - "
                  f"COOLDOWN={config.COOLDOWN_SEC}s - "
                  f"EXIT=TP/SL (partial-TP + BE-SL + trailing) - "
                  f"CHARTS={'plotly interactief' if HAS_PLOTLY else 'matplotlib PNG'} - "
@@ -3425,9 +3402,9 @@ class TradingBot:
             threading.Thread(target=self._chart_refresh_loop, daemon=True).start()
 
     def _reset_daily_stop(self):
-        if not self.cfg.RESET_DAILY_STOP_ON_START:
-            self.log("DAGSTOP RESET: UITGESCHAKELD via RESET_DAILY_STOP_ON_START=False")
-            return
+        # v210 FIX 6: Deze methode wordt NU ALLEEN handmatig aangeroepen
+        # (niet meer bij opstarten of mode-switch). De dagstop reset automatisch
+        # ONLY bij een nieuwe kalenderdag via _check_daily_reset.
 
         with self.lock:
             old_realized = self.realized_today
@@ -4401,9 +4378,11 @@ class TradingBot:
             # Entry-signature: dezelfde signaal-bar kan niet tweemaal enteren.
             # De signature wordt PAS na een geslaagde order vastgezet.
             _sig = f"LONG:{entry.get('signal_ts_long')}"
-            _sig_age = time.time() - self._last_entry_signature_ts.get(coin, 0.0)
-            if (self._last_entry_signature.get(coin) == _sig
-                    and _sig_age < self.cfg.ENTRY_SIGNATURE_TTL_SEC):
+            # v210 FIX 5: signature reset bij een NIEUWE entry-bar/setup.
+            # In plaats van 12u TTL te blokkeren: de signature is alleen
+            # geldig zolang HETZELFDE signaal-bar actief is. Bij een nieuwe
+            # bar/setup (andere signal_ts) is de signature anders -> entry toegestaan.
+            if self._last_entry_signature.get(coin) == _sig:
                 self.log(f"skip {coin}: LONG reeds geentrant op deze signaal-bar (signature)")
                 self._record_skip(coin, "reeds geentrant op deze signaal-bar")
                 return
@@ -4427,9 +4406,9 @@ class TradingBot:
             if not ok_risk or self._has_position(coin) or not ok:
                 return
             _sig = f"SHORT:{entry.get('signal_ts_short')}"
-            _sig_age = time.time() - self._last_entry_signature_ts.get(coin, 0.0)
-            if (self._last_entry_signature.get(coin) == _sig
-                    and _sig_age < self.cfg.ENTRY_SIGNATURE_TTL_SEC):
+            # v210 FIX 5: signature reset bij een NIEUWE entry-bar/setup
+            # (zie LONG-tak hierboven).
+            if self._last_entry_signature.get(coin) == _sig:
                 self.log(f"skip {coin}: SHORT reeds geentrant op deze signaal-bar (signature)")
                 self._record_skip(coin, "reeds geentrant op deze signaal-bar")
                 return
@@ -4631,14 +4610,64 @@ class TradingBot:
                 except Exception:
                     pass
 
-                try:
-                    time.sleep(0.4)
-                    fill = self.ex.find_recent_fill(inst_id, side=side_okx)
-                    if fill and float(fill.get("fill_px", 0) or 0) > 0:
-                        fill_price = float(fill["fill_px"])
-                        self.log(f"OKX entry-fill {coin}: {fill_price}")
-                except Exception as e:
-                    log.debug(f"entry fill ophalen {coin}: {e}")
+                # v210 FIX 1: exacte fill ophalen via de zojuist aangemaakte ordId
+                # (i.p.v. find_recent_fill die de verkeerde/stale fill kan pakken)
+                if order_id:
+                    try:
+                        time.sleep(0.4)
+                        order_info = self.ex.fetch_order(inst_id, ordId=order_id)
+                        if order_info:
+                            o_state = str(order_info.get("state", ""))
+                            o_avg_px = float(order_info.get("avgPx", 0) or 0)
+                            o_acc_fill = float(order_info.get("accFillSz", 0) or 0)
+                            if o_state == "filled" and o_avg_px > 0 and o_acc_fill > 0:
+                                fill_price = o_avg_px
+                                self.log(f"OKX entry-fill {coin} (ordId={order_id}): "
+                                         f"{fill_price} | filled {o_acc_fill}/{size}")
+                            else:
+                                self.log(f"waarschuwing {coin}: order {order_id} "
+                                         f"state={o_state} avgPx={o_avg_px} "
+                                         f"accFillSz={o_acc_fill}")
+                    except Exception as e:
+                        log.debug(f"entry fill ophalen via ordId {coin}: {e}")
+
+                # v210 FIX 2: TP/SL HERBERECHENEN vanaf de WERKELIJKE fill-prijs.
+                # De originele SL-afstand (in price-eenheden) wordt behouden,
+                # maar anchored aan de ACTUAL fill in plaats van de ticker-prijs.
+                if fill_price > 0 and price > 0 and abs(fill_price - price) / price > 0.0001:
+                    sl_dist = abs(price - real_sl)
+                    if direction == "LONG":
+                        real_sl = fill_price - sl_dist
+                    else:
+                        real_sl = fill_price + sl_dist
+                    real_sl = quantize_sl(coin, real_sl, direction)
+                    tp_new, rr_new, _tp_src_new = compute_tp_rr(
+                        fill_price, real_sl, direction, self.cfg.RISK_REWARD)
+                    if tp_new is not None:
+                        tp = quantize_tp(coin, tp_new, direction)
+                        self.log(f"TP/SL herberekend vanaf fill {fill_price}: "
+                                 f"SL={real_sl} TP={tp}")
+
+                # v210 FIX 3: VALIDEER prijsrelatie na fill.
+                # LONG : SL < entry < TP
+                # SHORT: TP < entry < SL
+                # Bij schending: positie direct sluiten en abort.
+                _valid = True
+                if direction == "LONG":
+                    _valid = (real_sl < fill_price < tp)
+                else:
+                    _valid = (tp < fill_price < real_sl)
+                if not _valid:
+                    self.log(f"skip {coin}: ONGELDIGE prijsrelatie na fill! "
+                             f"SL={real_sl} entry={fill_price} TP={tp} "
+                             f"({'vereist SL<entry<TP' if direction=='LONG' else 'vereist TP<entry<SL'})")
+                    if self.mode == "LIVE" and self.ex.apiKey and inst_id:
+                        try:
+                            self.ex.close_position_market(
+                                inst_id, posSide="net", mgnMode=CONFIG.MARGIN_MODE)
+                        except Exception as _ce:
+                            log.error(f"close na invaliditeit {coin}: {_ce}")
+                    return
 
                 # TP/SL als OCO algo (geprotteerd: SL-only fallback)
                 close_side = "sell" if direction == "LONG" else "buy"
@@ -5430,7 +5459,7 @@ class TradingBot:
             else:
                 self.log(f"Mode: {old} -> PAPER | paper balans: ${self.paper_balance:.2f}")
 
-            self._reset_daily_stop()
+            # v210 FIX 6: DAGSTOP wordt NIET gereset bij mode-switch.
 
             save_state(self)
             return self.mode
