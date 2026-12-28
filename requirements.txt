@@ -1,0 +1,8 @@
+numpy
+pandas
+matplotlib
+dash
+plotly
+requests
+websocket-client
+python-dotenv
