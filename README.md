@@ -32,6 +32,19 @@ Zet de OKX-inloggegevens als omgevingvariabelen `OKX_API_KEY`, `OKX_API_SECRET` 
 
 `fluidtrades_smc.py` is een Python-port van **FluidTrades - SMC Lite**, © Pmgjiv, onder de Mozilla Public License 2.0: https://mozilla.org/MPL/2.0/.
 
+## Single-file versie
+
+`Scalp7d.py` bevat de volledige bot en de SMC-functies in één bestand; er is geen lokale import van `fluidtrades_smc` nodig.
+
+Download alleen `Scalp7d.py` en installeer de externe packages eenmaal:
+
+```powershell
+py -m pip install numpy pandas matplotlib dash plotly requests websocket-client python-dotenv
+py Scalp7d.py
+```
+
+Of gebruik `requirements.txt` met `py -m pip install -r requirements.txt`. De bot start standaard in PAPER-mode; voor LIVE-mode zijn de OKX-API-omgevingvariabelen nodig.
+
 ## Tests
 
 ```bash
