@@ -27,9 +27,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-BOT_PATH = os.environ.get("BOT_PATH", os.path.join(SCRIPT_DIR, "FluidStochrangeslip2b.py"))
-DATA_DIR = os.environ.get("DATA_DIR", os.path.join(SCRIPT_DIR, "data"))
+BOT_PATH = "/workspace/bot.py"
+DATA_DIR = "/workspace/data"
 COINS = ["ETH", "AAVE", "APE", "SOL", "ADA", "AVAX", "XRP", "LINK"]
 
 OKX_SPECS = {  # USDT-SWAP: ctVal (contract size), tickSz, lotSz
@@ -57,6 +56,7 @@ FUNC_NAMES = {
     "swing_sl_level", "_bar_ts_str", "_cached_core_indicators",
     "analyse_entry_1h",
     "safe_float", "round_to_tick", "quantize_price",
+    "select_zone_for_sl", "compute_zone_sl_candidate",
     "get_static_slippage", "get_cost_pct", "get_min_tp_distance_pct",
     "get_roundtrip_cost_pct",
     "get_be_sl_min_profit_pct", "get_be_sl_cost_buffer_pct", "_outward_tick",
@@ -197,6 +197,8 @@ class Pos:
         self.be_target = ctx_entry["be_target"]
         self.be_active = False
         self.trail_peak = 0.0
+        self.zone_sl_last_top = 0.0
+        self.zone_sl_last_bottom = 0.0
         self.realized = 0.0  # netto gerealiseerde PnL (excl. entry-kosten)
         self.open_dt = ctx_entry["dt"]
         tp1, tp2, tp3 = ctx_entry["tp_prices"]
@@ -227,7 +229,59 @@ class Pos:
         return net
 
 
-def manage_position(p, bar, dt, env, mode="polyline"):
+def update_zone_sl(p, zones, price, env):
+    """1:1 port van de bot's _update_zone_sl_locked (bot.py:6364).
+
+    Tijdens een open trade selects de bot de dichtstbijzijnde LEVENDE zone
+    van het juiste type. Verandert die zone, dan wordt de SL VERRUIMD
+    (nooit aangescherpt) naar de zone-grens +/- buffer, mits de kandidaat
+    aan de beschermende kant van de prijs blijft en voor de TP ligt.
+    Evaluatie once per bar op de bar-close (zones wijzigen alleen per bar).
+    """
+    CONFIG = env["CONFIG"]
+    if p.entry <= 0 or p.sl <= 0 or price is None or price <= 0:
+        return
+    prev_top = p.zone_sl_last_top
+    prev_bottom = p.zone_sl_last_bottom
+    reference = ((prev_top + prev_bottom) / 2.0
+                 if prev_top > 0 and prev_bottom > 0 else p.entry)
+    zone = env["select_zone_for_sl"](zones, p.side, reference)
+    if zone is None:
+        return
+    top = env["safe_float"](getattr(zone, "top", 0.0))
+    bottom = env["safe_float"](getattr(zone, "bottom", 0.0))
+    if top <= 0 or bottom <= 0:
+        return
+    tick = max(0.0, float(CONFIG.get_tick_size(p.coin) or 0.0))
+    epsilon = max(tick * 0.01, 1e-8)
+    if prev_top <= 0 or prev_bottom <= 0:
+        p.zone_sl_last_top = top
+        p.zone_sl_last_bottom = bottom
+        return
+    if abs(top - prev_top) <= epsilon and abs(bottom - prev_bottom) <= epsilon:
+        return
+    candidate = env["compute_zone_sl_candidate"](p.coin, zone, p.side)
+    if candidate <= 0:
+        p.zone_sl_last_top = top
+        p.zone_sl_last_bottom = bottom
+        return
+    if p.side == "LONG":
+        wider = candidate < p.sl
+        valid = candidate < price and (p.tp <= 0 or candidate < p.tp)
+    else:
+        wider = candidate > p.sl
+        valid = candidate > price and (p.tp <= 0 or candidate > p.tp)
+    if not wider or not valid:
+        p.zone_sl_last_top = top
+        p.zone_sl_last_bottom = bottom
+        return
+    p.sl = candidate
+    p.sl_source = "ZONE"
+    p.zone_sl_last_top = top
+    p.zone_sl_last_bottom = bottom
+
+
+def manage_position(p, bar, dt, env, mode="polyline", zones=None):
     """Simuleer één 1H-bar voor een open positie.
 
     mode='polyline': intrabar-pad als polyline open->low->high->close bij een
@@ -242,7 +296,8 @@ def manage_position(p, bar, dt, env, mode="polyline"):
     realized = 0.0
 
     def sl_reason():
-        return {"initial": "SL", "BE": "BE-SL", "TRAIL": "TRAILING-SL"}[p.sl_source]
+        return {"initial": "SL", "BE": "BE-SL", "TRAIL": "TRAILING-SL",
+                "ZONE": "ZONE-SL"}[p.sl_source]
 
     def trail_update(price):
         if not CONFIG.TRAILING_STOP_ENABLED or p.risk_frac <= 0 or p.atr_entry <= 0:
@@ -369,6 +424,9 @@ def manage_position(p, bar, dt, env, mode="polyline"):
             if h >= p.sl:
                 return p.close_portion(p.size_left, p.sl, sl_reason(), dt, env)
             tp_events(max(o, h), l)
+        # zone-SL-update once per bar op de close (ook in sl_first-modus)
+        if zones is not None and p.size_left > 0:
+            update_zone_sl(p, zones, c, env)
         return realized
 
     # polyline-modus
@@ -394,6 +452,9 @@ def manage_position(p, bar, dt, env, mode="polyline"):
                 trail_update(p1)
                 be_check(p1)
                 tp_events(p0, p1)
+    # zone-SL-update once per bar op de close (bot: na BE + trailing)
+    if zones is not None and p.size_left > 0:
+        update_zone_sl(p, zones, c, env)
     return realized
 
 
@@ -472,7 +533,10 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
         for p in positions:
             df1 = data[p.coin]["df1"]
             bar = df1.iloc[t]
-            realized = manage_position(p, bar, dt_close, env, mode)
+            lo = max(0, t - WINDOW + 1)
+            win_p = df1.iloc[lo:t + 1]
+            zones = env["smc_lite_zones_compute"](win_p, coin=p.coin)
+            realized = manage_position(p, bar, dt_close, env, mode, zones=zones)
             cash_pnl += realized
             daily_pnl[ams_day] = daily_pnl.get(ams_day, 0.0) + realized
             if p.size_left <= 0:
@@ -750,7 +814,7 @@ def main():
                                                   mode=args.mode)
     print(f"Backtest gedraaid ({time.time() - t0:.1f}s)")
     summarize(trades, curve, stats, final_eq)
-    out = os.path.join(SCRIPT_DIR, "smoke" if args.smoke else "results")
+    out = "/workspace/smoke" if args.smoke else "/workspace"
     os.makedirs(out, exist_ok=True)
     suffix = "" if args.mode == "polyline" else f"_{args.mode}"
     pd.DataFrame(trades).to_csv(f"{out}/trades{suffix}.csv", index=False)
