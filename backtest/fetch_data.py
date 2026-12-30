@@ -1,10 +1,10 @@
 """Fetch 1H/4H OHLCV candles from OKX public API for the bot's 8 coins.
 
 Uses USDT-margined perpetual swaps (USDT-SWAP); USDT ~ USD for backtest purposes.
-Storage: <script_dir>/data/<COIN>_<TF>.csv with columns:
+Storage: ${DATA_DIR:-<script_dir>/data}/<COIN>_<TF>.csv with columns:
 ts (ms, bar open), open, high, low, close, volume
 Rows sorted ascending by ts. Only CLOSED bars are kept (confirm == 1
-or ts + interval <= now).
+or ts + interval <= now). Use --start to choose the first download date.
 """
 import json
 import os
@@ -15,7 +15,7 @@ import requests
 
 COINS = ["ETH", "AAVE", "APE", "SOL", "ADA", "AVAX", "XRP", "LINK"]
 BASE = "https://www.okx.com"
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+OUT = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
 START_TS = int(datetime(2026, 8, 15, tzinfo=timezone.utc).timestamp() * 1000)
 INTERVAL_MS = {"1H": 3600_000, "4H": 4 * 3600_000}
 
@@ -78,6 +78,19 @@ def fetch_history(coin: str, tf: str):
 
 
 def main():
+    import argparse
+
+    global OUT, START_TS
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--start", default="2026-08-15T00:00:00Z")
+    ap.add_argument("--output-dir", default=OUT)
+    args = ap.parse_args()
+    start = datetime.fromisoformat(args.start.replace("Z", "+00:00"))
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    START_TS = int(start.astimezone(timezone.utc).timestamp() * 1000)
+    OUT = os.path.abspath(args.output_dir)
+    os.makedirs(OUT, exist_ok=True)
     for coin in COINS:
         for tf in ("1H", "4H"):
             path = f"{OUT}/{coin}_{tf}.csv"

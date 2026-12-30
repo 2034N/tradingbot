@@ -1,0 +1,23 @@
+{
+  "stats": {
+    "period_start": "2025-12-30T20:00:00+00:00",
+    "period_end": "2026-12-30T20:00:00+00:00",
+    "n_bars": 8761,
+    "n_quick_filters": 17369,
+    "n_analyses": 17369,
+    "start_equity": 1000.0,
+    "skip_counts": {
+      "heeft_positie": 2220,
+      "tp1_te_klein": 114,
+      "cooldown": 1531,
+      "sizing_mislukt": 4902,
+      "signature": 2257,
+      "tp_te_dichtbij": 17
+    },
+    "log_counts": {
+      "info": 696
+    }
+  },
+  "final_equity": 719.8137587926037,
+  "mode": "polyline"
+}
