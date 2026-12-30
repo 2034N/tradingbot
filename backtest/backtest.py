@@ -27,8 +27,9 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-BOT_PATH = "/workspace/bot.py"
-DATA_DIR = "/workspace/data"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BOT_PATH = os.environ.get("BOT_PATH", os.path.join(SCRIPT_DIR, "FluidStochrangeslip2b.py"))
+DATA_DIR = os.environ.get("DATA_DIR", os.path.join(SCRIPT_DIR, "data"))
 COINS = ["ETH", "AAVE", "APE", "SOL", "ADA", "AVAX", "XRP", "LINK"]
 
 OKX_SPECS = {  # USDT-SWAP: ctVal (contract size), tickSz, lotSz
@@ -814,7 +815,7 @@ def main():
                                                   mode=args.mode)
     print(f"Backtest gedraaid ({time.time() - t0:.1f}s)")
     summarize(trades, curve, stats, final_eq)
-    out = "/workspace/smoke" if args.smoke else "/workspace"
+    out = os.path.join(SCRIPT_DIR, "smoke" if args.smoke else "results")
     os.makedirs(out, exist_ok=True)
     suffix = "" if args.mode == "polyline" else f"_{args.mode}"
     pd.DataFrame(trades).to_csv(f"{out}/trades{suffix}.csv", index=False)
