@@ -1,4 +1,11 @@
 """
++ fluidtrades - v203: RISK-CONTROLE + R:R-FILTER + VERTRAAGDE BE-SL
++   - Lager risico per trade, max. 2 posities en 2% dagstop.
++   - Range-filter aan; TP3 zone-cap uit; minimum effectief 1,2R.
++   - DOEL R:R=2R en BE-SL pas na 0,5R winst.
++   - Zone-SL verruiming stopt nadat BE-SL of trailing actief is.
++   - Risk-based sizing gebruikt de werkelijke orderwaarde voor fees en marge.
++   PAPER is de default; LIVE vereist expliciete API-keys en ALLOW_LIVE.
 =====================================================================
 + fluidtrades - v202: SL-BUFFER VERGROOT + TP3 ZONE-CAP + RANGE-REGIME
 +
@@ -462,11 +469,10 @@ PAPER_START_USDC = float(_env_clean("PAPER_START_USDC", "150"))
 
 ALLOW_LIVE_SHORT   = _env_clean("ALLOW_LIVE_SHORT", "True").lower() == "true"
 ALLOW_LIVE_MARGIN  = _env_clean("ALLOW_LIVE_MARGIN", "True").lower() == "true"
-# v186: 0.5% per trade zodat MAX_POSITIONS=3 samen maximaal 1,5% van de
-# 3% dagstop gebruikt (was 1% -> 3 trades fout = dagstop).
-RISK_PER_TRADE_PCT = float(_env_clean("RISK_PER_TRADE_PCT", "0.005"))
-MAX_OPEN_POSITIONS = int(_env_clean("MAX_OPEN_POSITIONS", "3"))
-DAILY_STOP_LOSS    = float(_env_clean("DAILY_STOP_LOSS", "0.03"))
+# v203: lagere risk, posities en dagstop om drawdown te beperken.
+RISK_PER_TRADE_PCT = float(_env_clean("RISK_PER_TRADE_PCT", "0.003"))
+MAX_OPEN_POSITIONS = int(_env_clean("MAX_OPEN_POSITIONS", "2"))
+DAILY_STOP_LOSS    = float(_env_clean("DAILY_STOP_LOSS", "0.02"))
 DEFAULT_LEVERAGE   = int(_env_clean("DEFAULT_LEVERAGE", "2"))
 MAX_LEVERAGE_HARD  = int(_env_clean("MAX_LEVERAGE_HARD", "10"))
 
@@ -527,7 +533,7 @@ ENTRY_SIGNAL_CLOSED_BAR = _env_clean("ENTRY_SIGNAL_CLOSED_BAR", "True").lower() 
 # v186: realistische maintenance margin voor compute_liq_price (OKX: ~0,4-1%).
 LIQ_MMR_PCT = float(_env_clean("LIQ_MMR_PCT", "0.008"))
 
-CORRELATION_MAX_SAME_DIRECTION = int(_env_clean("CORRELATION_MAX_SAME_DIRECTION", "3"))
+CORRELATION_MAX_SAME_DIRECTION = int(_env_clean("CORRELATION_MAX_SAME_DIRECTION", "2"))
 ONLY_ONE_DIRECTION_AT_A_TIME   = _env_clean("ONLY_ONE_DIRECTION_AT_A_TIME", "False").lower() == "true"
 
 FEE_RATE_ENV = float(_env_clean("FEE_RATE", "0.0002"))
@@ -537,7 +543,7 @@ TP_ZONE_SLACK_PCT_ENV = float(_env_clean("TP_ZONE_SLACK_PCT", "0.025"))
 # 1:1.5); de TP-ladder loopt over de TP-afstand:
 # TP1 = 50% van de TP-afstand = 0.75R (50% positie), TP2 = 75% =
 # 1.125R (25%), TP3 = 100% = 1.5R (vaste TP, rest 25%).
-RISK_REWARD_ENV = float(_env_clean("RISK_REWARD", "1.5"))
+RISK_REWARD_ENV = float(_env_clean("RISK_REWARD", "2.0"))
 
 # v188: swing-SL (pivot-detectie voor de SL) - behouden
 SWING_SL_LOOKBACK = int(_env_clean("SWING_SL_LOOKBACK", "5"))
@@ -625,8 +631,8 @@ TP1_MIN_ROUNDTRIP_MULT_ENV = float(_env_clean("TP1_MIN_ROUNDTRIP_MULT", "1.5"))
 # bij SHORT entry moet TP3 boven de demand-zone liggen.
 # =====================================================================
 
-# Range-detectie filter (UIT default - alleen TP-aanpassing actief)
-RANGE_DETECTION_ENABLED = _env_clean("RANGE_DETECTION_ENABLED", "False").lower() == "true"
+# Range-detectie filter (AAN default in v203)
+RANGE_DETECTION_ENABLED = _env_clean("RANGE_DETECTION_ENABLED", "True").lower() == "true"
 # ATR als % van prijs: onder deze waarde is de markt "range"
 RANGE_ATR_PCT_THRESHOLD = float(_env_clean("RANGE_ATR_PCT_THRESHOLD", "0.008"))
 # Prijsbeweging over RANGE_LOOKBACK bars als %: onder deze waarde "range"
@@ -635,8 +641,10 @@ RANGE_LOOKBACK_BARS = int(_env_clean("RANGE_LOOKBACK_BARS", "14"))
 # In range-regime: PARTIAL_TP_LEVEL_2 oversrijven met deze waarde
 # (dichter bij TP1 = 0.5, voor meer cash-out)
 RANGE_REGIME_TP_LEVEL_2 = float(_env_clean("RANGE_REGIME_TP_LEVEL_2", "0.60"))
-# TP3 zone-cap inschakelen (dwingend)
-TP3_ZONE_CAP_ENABLED = _env_clean("TP3_ZONE_CAP_ENABLED", "True").lower() == "true"
+# TP3 zone-cap is optioneel; v203 default UIT
+TP3_ZONE_CAP_ENABLED = _env_clean("TP3_ZONE_CAP_ENABLED", "False").lower() == "true"
+MIN_TP_R_MULT_ENV = float(_env_clean("MIN_TP_R_MULT", "1.2"))
+BE_SL_MIN_PROGRESS_R_ENV = float(_env_clean("BE_SL_MIN_PROGRESS_R", "0.5"))
 
 
 class Config:
@@ -688,6 +696,7 @@ class Config:
         self.RANGE_PRICE_CHANGE_PCT_THRESHOLD = max(0.0, RANGE_PRICE_CHANGE_PCT_THRESHOLD)
         self.RANGE_LOOKBACK_BARS = max(2, RANGE_LOOKBACK_BARS)
         self.TP3_ZONE_CAP_ENABLED = TP3_ZONE_CAP_ENABLED
+        self.MIN_TP_R_MULT = max(0.0, MIN_TP_R_MULT_ENV)
 
         self.SETUP_MAX_AGE_BARS = max(1, SETUP_MAX_AGE_BARS)
         self.ENTRY_BAR_MIN = max(0, ENTRY_BAR_MIN)
@@ -745,8 +754,9 @@ class Config:
         self.BE_SL_EXTRA_BUFFER_PCT = max(0.0, BE_SL_EXTRA_BUFFER_PCT_ENV)
         self.BE_SL_INCLUDE_PROFIT_MARGIN = BE_SL_INCLUDE_PROFIT_MARGIN
         self.BE_SL_MAX_ATTEMPTS = max(1, BE_SL_MAX_ATTEMPTS)
-        # v196: BE los van TP1 - trigger (BE-prijs + buffer) is altijd actief
+        # v203: BE pas na BE_SL_MIN_PROGRESS_R; TP1 is niet vereist
         self.BE_TRIGGER_BEFORE_TP1 = BE_TRIGGER_BEFORE_TP1
+        self.BE_SL_MIN_PROGRESS_R = max(0.0, BE_SL_MIN_PROGRESS_R_ENV)
 
         # v189 FIX 2: trailing op 1H-schaal (R-activatie + ATR-afstand)
         self.TRAILING_STOP_ENABLED = TRAILING_STOP_ENABLED
@@ -1377,38 +1387,43 @@ def compute_size_for_risk(equity, entry, sl, risk_pct, leverage, coin):
     if risk_per_unit <= 0:
         return None, 0.0, 0.0, 0.0, 0.0, 0.0
 
-    roundtrip_pct = get_roundtrip_cost_pct(coin)
-    risk_usdc = equity * risk_pct
-    fees_usdc = equity * roundtrip_pct
-    risk_after_fees = risk_usdc - fees_usdc
+    contract_size = CONFIG.get_contract_size(coin)
+    if contract_size <= 0:
+        return None, 0.0, 0.0, 0.0, 0.0, 0.0
 
-    if risk_after_fees <= 0:
+    roundtrip_pct = get_roundtrip_cost_pct(coin)
+    cost_rate = roundtrip_pct / 2.0
+    reference_exit = max(entry, sl)
+    risk_usdc = equity * risk_pct
+    leverage = max(1, int(leverage or 1))
+
+    def values(size):
+        notional = size * contract_size * entry
+        fees = (entry + reference_exit) * size * contract_size * cost_rate
+        gross_risk = risk_per_unit * size * contract_size
+        margin = notional / leverage
+        return notional, fees, gross_risk, margin
+
+    def fits(size):
+        _notional, fees, gross_risk, margin = values(size)
+        return gross_risk + fees <= risk_usdc + 1e-9 and margin <= equity
+
+    denominator = (risk_per_unit * contract_size
+                   + (entry + reference_exit) * contract_size * cost_rate)
+    if denominator <= 0:
+        return None, 0.0, 0.0, risk_usdc, 0.0, roundtrip_pct
+    size = max(1, int(risk_usdc / denominator))
+    while size > 1 and not fits(size):
+        size -= 1
+    if not fits(size):
         return None, 0.0, 0.0, risk_usdc, 0.0, roundtrip_pct
 
-    contract_size = CONFIG.get_contract_size(coin)
-    size_raw = risk_after_fees / (risk_per_unit * contract_size)
-    size = max(1, int(size_raw))
-
     min_split = max(1, MIN_PARTIAL_SPLIT_SIZE)
-    if size < min_split:
-        bumped_notional = min_split * contract_size * entry
-        bumped_margin = bumped_notional / max(leverage, 1)
-        if bumped_margin > equity * 0.98:
-            return None, 0.0, 0.0, risk_usdc, 0.0, roundtrip_pct
-        # v186: de bump is alleen toegestaan als het ECHTE risico (SL-afstand
-        # na fees) binnen risk_usdc blijft. De margin-check alleen was geen
-        # risk-check: bij een krappe SL gaf de bump een veel groter verlies
-        # dan risk_pct van de equity.
-        bumped_risk_after_fees = max(
-            0.0, risk_per_unit * min_split * contract_size
-            - bumped_notional * roundtrip_pct)
-        if bumped_risk_after_fees > risk_usdc:
-            return None, 0.0, 0.0, risk_usdc, 0.0, roundtrip_pct
+    if size < min_split and fits(min_split):
         size = min_split
-        risk_after_fees = bumped_risk_after_fees
 
-    notional = size * contract_size * entry
-    margin = notional / max(leverage, 1)
+    notional, fees, _gross_risk, margin = values(size)
+    risk_after_fees = max(0.0, risk_usdc - fees)
     return float(size), notional, margin, risk_usdc, risk_after_fees, roundtrip_pct
 
 
@@ -2289,6 +2304,9 @@ def analyse_entry_1h(df, coin=None, df_4h=None):
                                         long_tp_cap_reason = (
                                             f"TP3 onder supply-zone "
                                             f"({nearest_supply.bottom:.4f})")
+                            long_rr_ok = abs(tp_ref - entry_ref) / risk >= CONFIG.MIN_TP_R_MULT
+                            if not long_rr_ok:
+                                log.info(f"[{coin}] LONG skip: effectief TP/risico {abs(tp_ref - entry_ref) / risk:.2f}R < {CONFIG.MIN_TP_R_MULT:.2f}R")
                             long_tp_ref = tp_ref
                             long_fictive_sl_ref = sl_ref
                             long_entry_ref = entry_ref
@@ -2310,7 +2328,9 @@ def analyse_entry_1h(df, coin=None, df_4h=None):
                                                 * CONFIG.PARTIAL_TP_LEVEL_1 / entry_ref)
                                 min_tp1_pct = (CONFIG.TP1_MIN_ROUNDTRIP_MULT
                                                * get_roundtrip_cost_pct(coin))
-                                if tp1_dist_pct < min_tp1_pct:
+                                if not long_rr_ok:
+                                    pass
+                                elif tp1_dist_pct < min_tp1_pct:
                                     log.info(f"[{coin}] LONG skip: TP1-afstand "
                                              f"{tp1_dist_pct * 100.0:.3f}% < "
                                              f"{CONFIG.TP1_MIN_ROUNDTRIP_MULT:g}x roundtrip-kosten "
@@ -2389,6 +2409,9 @@ def analyse_entry_1h(df, coin=None, df_4h=None):
                                         short_tp_cap_reason = (
                                             f"TP3 boven demand-zone "
                                             f"({nearest_demand.top:.4f})")
+                            short_rr_ok = abs(entry_ref - tp_ref) / risk >= CONFIG.MIN_TP_R_MULT
+                            if not short_rr_ok:
+                                log.info(f"[{coin}] SHORT skip: effectief TP/risico {abs(entry_ref - tp_ref) / risk:.2f}R < {CONFIG.MIN_TP_R_MULT:.2f}R")
                             short_tp_ref = tp_ref
                             short_fictive_sl_ref = sl_ref
                             short_entry_ref = entry_ref
@@ -2409,7 +2432,9 @@ def analyse_entry_1h(df, coin=None, df_4h=None):
                                                 * CONFIG.PARTIAL_TP_LEVEL_1 / entry_ref)
                                 min_tp1_pct = (CONFIG.TP1_MIN_ROUNDTRIP_MULT
                                                * get_roundtrip_cost_pct(coin))
-                                if tp1_dist_pct < min_tp1_pct:
+                                if not short_rr_ok:
+                                    pass
+                                elif tp1_dist_pct < min_tp1_pct:
                                     log.info(f"[{coin}] SHORT skip: TP1-afstand "
                                              f"{tp1_dist_pct * 100.0:.3f}% < "
                                              f"{CONFIG.TP1_MIN_ROUNDTRIP_MULT:g}x roundtrip-kosten "
@@ -6364,6 +6389,8 @@ class TradingBot:
     def _update_zone_sl_locked(self, p, price, analysis):
         if getattr(p, "reduce_only", False):
             return
+        if getattr(p, "be_sl_applied", False) or getattr(p, "trailing_active", False):
+            return
         if p.entry_price <= 0 or p.sl_price <= 0 or price is None or price <= 0:
             return
         previous_top = safe_float(getattr(p, "zone_sl_last_top", 0.0))
@@ -6460,6 +6487,16 @@ class TradingBot:
         # De trigger vereist dat de prijs VOORBIJ de
         # BE-prijs staat met een buffer van
         if p.entry_price <= 0 or p.sl_price <= 0:
+            return
+        risk_frac = safe_float(getattr(p, "sl_distance_pct_at_entry", 0.0))
+        if risk_frac <= 0:
+            risk_frac = abs(p.entry_price - p.sl_price) / p.entry_price
+        if risk_frac <= 0:
+            return
+        profit_pct = ((price - p.entry_price) / p.entry_price
+                      if p.side == "LONG"
+                      else (p.entry_price - price) / p.entry_price)
+        if profit_pct / risk_frac < CONFIG.BE_SL_MIN_PROGRESS_R:
             return
         be_target, _improved = compute_breakeven_sl(
             p.entry_price, p.sl_price, p.side, p.coin)
