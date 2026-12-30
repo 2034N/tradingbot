@@ -44,5 +44,7 @@ Optionele env-variabelen: `BOT_PATH`, `DATA_DIR`.
 - Dynamische orderbook-slippage wordt vervangen door statische defaults.
 - OKX USDT-SWAP specificaties (ctVal/tickSz) i.p.v. bot-fallbacks.
 - Cooldown 300s: her-entry in dezelfde coin in dezelfde bar wordt geblokkeerd.
+- Zone-SL-update (verruimen bij zone-verplaatsing tijdens een open trade) is 1:1
+  gesimuleerd volgens `_update_zone_sl_locked`, once per bar op de close.
 - Start equity $1.000; sizing is equity-afhankelijk (bij kleinere equity falen
   meer entries op `sizing_mislukt`, o.a. ETH).

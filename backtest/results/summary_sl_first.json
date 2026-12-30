@@ -3,14 +3,14 @@
     "period_start": "2026-09-30T00:00:00+00:00",
     "period_end": "2026-12-30T18:00:00+00:00",
     "n_bars": 2203,
-    "n_quick_filters": 4731,
-    "n_analyses": 4731,
+    "n_quick_filters": 4708,
+    "n_analyses": 4708,
     "start_equity": 1000.0,
     "skip_counts": {
-      "sizing_mislukt": 1262,
-      "cooldown": 413,
-      "signature": 813,
-      "heeft_positie": 480,
+      "sizing_mislukt": 1252,
+      "cooldown": 410,
+      "signature": 801,
+      "heeft_positie": 487,
       "tp1_te_klein": 21,
       "tp_te_dichtbij": 2
     },
@@ -18,6 +18,6 @@
       "info": 167
     }
   },
-  "final_equity": 889.3324467524583,
+  "final_equity": 886.9791502109586,
   "mode": "sl_first"
 }
