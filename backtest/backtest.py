@@ -93,13 +93,24 @@ class LogStub:
 
 
 def extract_bot_env():
-    src = open(BOT_PATH).read()
+    with open(BOT_PATH) as handle:
+        src = handle.read()
     tree = ast.parse(src)
     lines = src.splitlines(keepends=True)
 
     def seg(node):
         return "".join(lines[node.lineno - 1:node.end_lineno])
 
+    config_start = next(
+        (node.lineno for node in tree.body
+         if isinstance(node, ast.FunctionDef) and node.name == "_env_clean"),
+        417,
+    )
+    config_end = next(
+        (node.lineno for node in tree.body
+         if isinstance(node, ast.ClassDef) and node.name == "Config"),
+        641,
+    )
     pieces = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in FUNC_NAMES:
@@ -107,7 +118,7 @@ def extract_bot_env():
         elif isinstance(node, ast.ClassDef) and node.name in CLASS_NAMES:
             pieces.append(seg(node))
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            if 417 <= node.lineno <= 641:
+            if config_start <= node.lineno < config_end:
                 pieces.append(seg(node))
             else:
                 targets = []
@@ -293,8 +304,15 @@ def manage_position(p, bar, dt, env, mode="polyline"):
             p.sl_source = "TRAIL"
 
     def be_check(price):
-        if p.be_target and not p.be_active \
-                and env["be_sl_triggered"](price, p.be_target, p.side, p.coin):
+        if not p.be_target or p.be_active:
+            return
+        if p.risk_frac <= 0:
+            return
+        profit_pct = ((price - p.entry) / p.entry if long
+                      else (p.entry - price) / p.entry)
+        if profit_pct / p.risk_frac < CONFIG.BE_SL_MIN_PROGRESS_R:
+            return
+        if env["be_sl_triggered"](price, p.be_target, p.side, p.coin):
             new_sl, changed = env["compute_breakeven_sl"](p.entry, p.sl, p.side, p.coin)
             if changed:
                 p.sl = new_sl
@@ -651,7 +669,9 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
         else:
             gross = (p.entry - last_close) * p.size_left * p.ct
         exit_costs = last_close * p.size_left * p.ct * (p.fee + p.slip)
-        p.realized += gross - exit_costs
+        exit_net = gross - exit_costs
+        p.realized += exit_net
+        cash_pnl += exit_net
         p.reason = "EOD"
         p.close_dt = last_dt
         trades.append({
