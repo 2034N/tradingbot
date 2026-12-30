@@ -1,5 +1,7 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
 
 from backtest_fluidtrades import (
     BacktestEngine,
@@ -31,6 +33,12 @@ class BacktestTests(unittest.TestCase):
         settings = Settings()
         result = compute_size_for_risk(150.0, 100.0, 70.0, 0.005, 2, "ETH", 0.01, settings)
         self.assertIsNone(result)
+
+    def test_min_contracts_one_allows_smaller_position(self):
+        settings = Settings(min_contracts=1)
+        result = compute_size_for_risk(150.0, 100.0, 70.0, 0.005, 2, "ETH", 0.01, settings)
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0], 1.0)
 
     def make_engine_and_position(self):
         settings = Settings()
@@ -79,6 +87,14 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(engine.trades[0].reason, "TP")
         self.assertEqual(engine.trades[0].partial_count, 0)
         self.assertGreater(engine.trades[0].pnl, 0)
+
+    def test_manage_position_uses_bar_close_for_exit(self):
+        engine, position = self.make_engine_and_position()
+        ts = datetime(2026, 1, 1, 3, tzinfo=timezone.utc)
+        bar = pd.Series({"open": 100.0, "high": 101.0, "low": 89.0, "close": 95.0})
+        engine.manage_position("ETH", bar, ts, None)
+        self.assertEqual(len(engine.trades), 1)
+        self.assertEqual(engine.trades[0].exit_time, ts + timedelta(hours=1))
 
 
 if __name__ == "__main__":

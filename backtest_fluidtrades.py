@@ -56,6 +56,7 @@ AMS_TZ = ZoneInfo("Europe/Amsterdam")
 class Settings:
     start_equity: float = 150.0
     risk_per_trade: float = 0.005
+    min_contracts: int = 4
     max_positions: int = 3
     daily_stop: float = 0.03
     leverage: int = 2
@@ -70,6 +71,7 @@ class Settings:
     min_net_profit: float = 0.0005
     profit_margin: float = 0.002
     be_extra_buffer: float = 0.001
+    be_sl_enabled: bool = True
     trailing_enabled: bool = True
     trailing_activation_r: float = 1.0
     trailing_atr_mult: float = 1.0
@@ -91,6 +93,7 @@ class Settings:
     entry_signature_ttl_sec: int = 43200
     liq_mmr: float = 0.008
     dynamic_zone_sl: bool = True
+    cap_zone_sl_widening: bool = False
 
 
 @dataclass
@@ -464,10 +467,10 @@ def compute_size_for_risk(
     if risk_after_fees <= 0:
         return None
     size_raw = risk_after_fees / (risk_per_unit * contract_size)
-    size = max(1, int(size_raw))
-    min_split = 4
-    if size < min_split:
-        size = min_split
+    raw_size = max(0, int(size_raw))
+    min_size = max(1, int(settings.min_contracts))
+    size = max(1, raw_size, min_size)
+    if size > raw_size:
         notional = size * contract_size * entry
         margin = notional / max(leverage, 1)
         if margin > equity * 0.98:
@@ -827,6 +830,69 @@ def analyse_entry(
         return {"ok": False}
 
 
+class EntryPrefilter:
+    def __init__(self, df_1h: pd.DataFrame, df_4h: pd.DataFrame, settings: Settings):
+        self.df_1h = df_1h
+        self.df_4h = df_4h
+        self.settings = settings
+        _, self.buy, self.sell, _ = utbot_compute(df_1h)
+        self.wt1, self.wt2 = wavetrend_compute(df_1h)
+        if len(df_4h) < 14:
+            self.sto_k = pd.Series(np.nan, index=df_4h.index)
+            self.sto_d = pd.Series(np.nan, index=df_4h.index)
+        else:
+            high = df_4h["high"].astype(float)
+            low = df_4h["low"].astype(float)
+            close = df_4h["close"].astype(float)
+            lowest = low.rolling(window=7, min_periods=7).min()
+            highest = high.rolling(window=7, min_periods=7).max()
+            denom = (highest - lowest).replace(0, np.nan)
+            raw_k = (close - lowest) / denom * 100.0
+            self.sto_k = raw_k.rolling(window=3, min_periods=3).mean()
+            self.sto_d = self.sto_k.rolling(window=3, min_periods=3).mean()
+
+    def reversal(self, index: int, bullish: bool) -> bool:
+        wt1 = self.wt1.values
+        wt2 = self.wt2.values
+        for j in range(max(1, index - self.settings.entry_bar_max), index + 1):
+            values = (wt1[j], wt2[j], wt1[j - 1], wt2[j - 1])
+            if not all(np.isfinite(value) for value in values):
+                continue
+            x1_new, x2_new, x1_old, x2_old = values
+            if bullish and x1_old <= x2_old and x1_new > x2_new:
+                return True
+            if not bullish and x1_old >= x2_old and x1_new < x2_new:
+                return True
+        return False
+
+    def htf_direction(self, ts_pd: pd.Timestamp) -> int:
+        if self.df_4h.empty:
+            return 0
+        close_ts = ts_pd + pd.Timedelta(hours=1)
+        cutoff = close_ts - pd.Timedelta(hours=4)
+        index = self.df_4h.index.searchsorted(cutoff, side="right") - 1
+        if index < 0:
+            return 0
+        k_value = float(self.sto_k.iloc[index])
+        d_value = float(self.sto_d.iloc[index])
+        if not np.isfinite(k_value) or not np.isfinite(d_value):
+            return 0
+        return 1 if k_value > d_value else (-1 if k_value < d_value else 0)
+
+    def potential(self, ts_pd: pd.Timestamp) -> bool:
+        index = self.df_1h.index.get_loc(ts_pd)
+        if not isinstance(index, (int, np.integer)):
+            return False
+        index = int(index)
+        ut_window = max(0, int(self.settings.setup_max_age_bars))
+        recent_buy = bool(self.buy.iloc[max(0, index - ut_window) : index + 1].any())
+        recent_sell = bool(self.sell.iloc[max(0, index - ut_window) : index + 1].any())
+        htf_direction = self.htf_direction(ts_pd)
+        long_possible = recent_buy and htf_direction > 0 and self.reversal(index, True)
+        short_possible = recent_sell and htf_direction < 0 and self.reversal(index, False)
+        return bool(long_possible or short_possible)
+
+
 def parse_dt(value: Optional[str], end: bool = False) -> Optional[datetime]:
     if not value:
         return None
@@ -1136,13 +1202,17 @@ class BacktestEngine:
             candidate = math.ceil((candidate - p.tick_size * 1e-9) / p.tick_size) * p.tick_size
             wider = candidate > p.sl_price
             valid = candidate > price and candidate > p.tp_price
+        if self.settings.cap_zone_sl_widening:
+            max_distance = p.risk_distance_pct * p.entry_price
+            if abs(p.entry_price - candidate) > max_distance:
+                return
         if wider and valid:
             p.sl_price = float(candidate)
             p.entry_zone_top = zone.top
             p.entry_zone_bottom = zone.bottom
 
     def update_be_sl(self, p: Position, high: float, low: float):
-        if p.be_sl_applied:
+        if not self.settings.be_sl_enabled or p.be_sl_applied:
             return
         be_target, improved = compute_breakeven_sl(
             p.entry_price, p.sl_price, p.side, p.coin, p.tick_size, self.settings
@@ -1232,7 +1302,9 @@ class BacktestEngine:
             fill = raw_price * (1.0 - p.slippage) if p.side == "LONG" else raw_price * (1.0 + p.slippage)
         return max(fill, p.tick_size)
 
-    def close_contracts(self, p: Position, fill: float, target: float, reason: str, ts: datetime):
+    def close_contracts(
+        self, p: Position, fill: float, target: float, reason: str, ts: datetime, exit_ts: Optional[datetime] = None
+    ):
         target = min(float(target), p.size)
         if target <= 0:
             return
@@ -1247,15 +1319,17 @@ class BacktestEngine:
             p.partial_count += 1
         if p.size <= 1e-9:
             final_reason = "TP3" if reason in ("TP1_PARTIAL", "TP2_PARTIAL") else reason
-            self.finalize_position(p, fill, final_reason, ts)
+            self.finalize_position(p, fill, final_reason, ts, exit_ts)
 
-    def finalize_position(self, p: Position, exit_price: float, reason: str, ts: datetime):
+    def finalize_position(
+        self, p: Position, exit_price: float, reason: str, ts: datetime, exit_ts: Optional[datetime] = None
+    ):
         self.trades.append(
             Trade(
                 coin=p.coin,
                 side=p.side,
                 entry_time=p.entry_time,
-                exit_time=ts,
+                exit_time=exit_ts or ts,
                 entry_price=p.entry_price,
                 exit_price=exit_price,
                 initial_size=p.initial_size,
@@ -1271,7 +1345,7 @@ class BacktestEngine:
         self.last_close_time[p.coin] = ts
         self.last_prices[p.coin] = exit_price
 
-    def take_partials(self, p: Position, progress: float, ts: datetime):
+    def take_partials(self, p: Position, progress: float, ts: datetime, exit_ts: Optional[datetime] = None):
         if not self.settings.partial_tp_enabled or p.tp_price <= 0 or p.size <= 0:
             return
         initial = p.initial_size
@@ -1293,7 +1367,7 @@ class BacktestEngine:
             if max_target >= 1:
                 target = max(1, min(target, max_target, p.size))
                 fill = self.exit_fill(p, tp1, None, "TP1")
-                self.close_contracts(p, fill, target, "TP1_PARTIAL", ts)
+                self.close_contracts(p, fill, target, "TP1_PARTIAL", ts, exit_ts)
                 p.tp1_done = True
                 if p.size <= 1e-9 or p.coin not in self.positions:
                     return
@@ -1310,70 +1384,72 @@ class BacktestEngine:
                     target = max(1, min(target, max_target, p.size))
             if target > 0 and p.size > 0:
                 fill = self.exit_fill(p, tp2, None, "TP2")
-                self.close_contracts(p, fill, target, "TP2_PARTIAL", ts)
+                self.close_contracts(p, fill, target, "TP2_PARTIAL", ts, exit_ts)
                 p.tp2_done = True
 
     def manage_position(self, coin: str, bar: pd.Series, ts: datetime, df_prev: Optional[pd.DataFrame]):
         p = self.positions.get(coin)
         if p is None:
             return
+        exit_ts = ts + timedelta(hours=1)
         high = float(bar["high"])
         low = float(bar["low"])
-        self.update_zone_sl(p, df_prev, float(bar["open"]))
         if p.side == "LONG":
             if low <= p.liq_price:
                 fill = self.exit_fill(p, p.liq_price, low, "LIQUIDATED")
-                self.close_contracts(p, fill, p.size, "LIQUIDATED", ts)
+                self.close_contracts(p, fill, p.size, "LIQUIDATED", ts, exit_ts)
                 return
             if low <= p.sl_price:
                 fill = self.exit_fill(p, p.sl_price, low, "SL")
-                self.close_contracts(p, fill, p.size, "SL", ts)
+                self.close_contracts(p, fill, p.size, "SL", ts, exit_ts)
                 return
             if high >= p.tp_price:
                 if self.settings.partial_tp_enabled:
-                    self.take_partials(p, 2.0, ts)
+                    self.take_partials(p, 2.0, ts, exit_ts)
                 if p.size > 0:
                     fill = self.exit_fill(p, p.tp_price, None, "TP")
-                    self.close_contracts(p, fill, p.size, "TP3" if p.partial_count else "TP", ts)
+                    self.close_contracts(p, fill, p.size, "TP3" if p.partial_count else "TP", ts, exit_ts)
                 return
+            self.update_zone_sl(p, df_prev, float(bar["open"]))
             self.update_be_sl(p, high, low)
             self.update_trailing(p, high, low)
             if low <= p.sl_price:
                 fill = self.exit_fill(p, p.sl_price, low, "SL")
-                self.close_contracts(p, fill, p.size, "SL", ts)
+                self.close_contracts(p, fill, p.size, "SL", ts, exit_ts)
                 return
             if self.settings.partial_tp_enabled:
                 tp1, tp2 = self.partial_tp_prices(p)
                 progress = max(0.0, min(2.0, (high - p.entry_price) / abs(p.tp_price - p.entry_price)))
                 if (tp1 is not None and high >= tp1) or (tp2 is not None and high >= tp2):
-                    self.take_partials(p, progress, ts)
+                    self.take_partials(p, progress, ts, exit_ts)
         else:
             if high >= p.liq_price:
                 fill = self.exit_fill(p, p.liq_price, high, "LIQUIDATED")
-                self.close_contracts(p, fill, p.size, "LIQUIDATED", ts)
+                self.close_contracts(p, fill, p.size, "LIQUIDATED", ts, exit_ts)
                 return
             if high >= p.sl_price:
                 fill = self.exit_fill(p, p.sl_price, high, "SL")
-                self.close_contracts(p, fill, p.size, "SL", ts)
+                self.close_contracts(p, fill, p.size, "SL", ts, exit_ts)
                 return
             if low <= p.tp_price:
                 if self.settings.partial_tp_enabled:
-                    self.take_partials(p, 2.0, ts)
+                    self.take_partials(p, 2.0, ts, exit_ts)
                 if p.size > 0:
                     fill = self.exit_fill(p, p.tp_price, None, "TP")
-                    self.close_contracts(p, fill, p.size, "TP3" if p.partial_count else "TP", ts)
+                    self.close_contracts(p, fill, p.size, "TP3" if p.partial_count else "TP", ts, exit_ts)
                 return
+            self.update_zone_sl(p, df_prev, float(bar["open"]))
             self.update_be_sl(p, high, low)
             self.update_trailing(p, high, low)
             if high >= p.sl_price:
                 fill = self.exit_fill(p, p.sl_price, high, "SL")
-                self.close_contracts(p, fill, p.size, "SL", ts)
+                self.close_contracts(p, fill, p.size, "SL", ts, exit_ts)
                 return
             if self.settings.partial_tp_enabled:
                 tp1, tp2 = self.partial_tp_prices(p)
                 progress = max(0.0, min(2.0, (p.entry_price - low) / abs(p.tp_price - p.entry_price)))
                 if (tp1 is not None and low <= tp1) or (tp2 is not None and low <= tp2):
-                    self.take_partials(p, progress, ts)
+                    self.take_partials(p, progress, ts, exit_ts)
 
     def record_equity(self, ts: datetime):
         self.equity_curve.append((ts, self.current_equity()))
@@ -1461,6 +1537,9 @@ def run_backtest(data: dict, settings: Settings, start: datetime, end: datetime)
     engine = BacktestEngine(settings, instruments)
     frames_1h = {coin: item["1h"] for coin, item in data.items()}
     frames_4h = {coin: item["4h"] for coin, item in data.items()}
+    prefilters = {
+        coin: EntryPrefilter(df, frames_4h[coin], settings) for coin, df in frames_1h.items()
+    }
     all_times = sorted(
         {
             ts
@@ -1487,6 +1566,8 @@ def run_backtest(data: dict, settings: Settings, start: datetime, end: datetime)
                 continue
             engine.last_prices[coin] = float(df.loc[ts_pd, "close"])
             if coin in engine.positions or coin in engine.pending:
+                continue
+            if not prefilters[coin].potential(ts_pd):
                 continue
             df_upto = df.loc[:ts_pd]
             close_ts = ts_pd + pd.Timedelta(hours=1)
@@ -1549,19 +1630,32 @@ def main():
     parser.add_argument("--start")
     parser.add_argument("--end")
     parser.add_argument("--equity", type=float, default=150.0)
+    parser.add_argument("--min-contracts", type=int, default=4)
     parser.add_argument("--output-dir", default="backtest_results")
     parser.add_argument("--instrument-template", default="{coin}-USDT-SWAP")
     parser.add_argument("--okx-instrument-specs", action="store_true")
     parser.add_argument("--warmup-days", type=int, default=20)
     parser.add_argument("--request-pause", type=float, default=0.05)
     parser.add_argument("--no-dynamic-zone-sl", action="store_true")
+    parser.add_argument("--cap-zone-sl-widening", action="store_true")
+    parser.add_argument("--no-partial-tp", action="store_true")
+    parser.add_argument("--no-trailing", action="store_true")
+    parser.add_argument("--no-be-sl", action="store_true")
     args = parser.parse_args()
     end = parse_dt(args.end, end=True) or datetime.now(timezone.utc)
     start = parse_dt(args.start) or subtract_months(end, args.months)
     if start >= end:
         raise SystemExit("start moet vóór end liggen")
     coins = [coin.strip().upper() for coin in args.coins.split(",") if coin.strip()]
-    settings = Settings(start_equity=args.equity, dynamic_zone_sl=not args.no_dynamic_zone_sl)
+    settings = Settings(
+        start_equity=args.equity,
+        min_contracts=max(1, args.min_contracts),
+        dynamic_zone_sl=not args.no_dynamic_zone_sl,
+        cap_zone_sl_widening=args.cap_zone_sl_widening,
+        partial_tp_enabled=not args.no_partial_tp,
+        trailing_enabled=not args.no_trailing,
+        be_sl_enabled=not args.no_be_sl,
+    )
     client = OKXClient(pause=args.request_pause)
     data = load_market_data(
         client,
