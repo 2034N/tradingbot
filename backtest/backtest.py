@@ -1,4 +1,4 @@
-"""3-maanden backtest van FluidStochrangeslip2b.py (v202) - OKX 1H bot.
+"""Backtest van FluidStochrangeslip2b.py (v202) - OKX 1H bot.
 
 De entry-logica (SMC Lite zones, UT Bot, WaveTrend, 4H stochastic, SL/TP-keuzes)
 wordt 1:1 geextraheerd uit bot.py via ast, zodat de backtest exact de eigen
@@ -44,7 +44,7 @@ OKX_SPECS = {  # USDT-SWAP: ctVal (contract size), tickSz, lotSz
 }
 
 START_EQUITY = 1000.0
-BT_START = datetime(2026, 9, 30, tzinfo=timezone.utc)   # 3 maanden t/m nu
+BT_START = datetime(2026, 9, 30, tzinfo=timezone.utc)   # standaard 3 maanden t/m nu
 AMS_TZ = ZoneInfo("Europe/Amsterdam")
 WINDOW = 300  # FETCH_LIMIT van de bot
 
@@ -400,8 +400,9 @@ def manage_position(p, bar, dt, env, mode="polyline"):
 # =====================================================================
 # 4) Backtest-engine
 # =====================================================================
-def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyline"):
+def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyline", start_equity=None):
     CONFIG = env["CONFIG"]
+    initial_equity = START_EQUITY if start_equity is None else float(start_equity)
     analyse = env["analyse_entry_1h"]
     utbot_compute = env["utbot_compute"]
     wavetrend_compute = env["wavetrend_compute"]
@@ -451,7 +452,7 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
     trades: List[Dict] = []
     signatures: Dict[Tuple, datetime] = {}
     cooldown_block: Dict[str, int] = {}
-    equity = START_EQUITY
+    equity = initial_equity
     cash_pnl = 0.0  # gerealiseerd netto (exits) min entry-kosten
     daily_pnl: Dict[str, float] = {}
     daily_stop_day: Optional[str] = None
@@ -492,7 +493,7 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
         positions = still_open
 
         # dagstop (-3% gerealiseerd op AMS-dag, incl. entry-kosten)
-        cur_eq = START_EQUITY + cash_pnl
+        cur_eq = initial_equity + cash_pnl
         day_pnl = daily_pnl.get(ams_day, 0.0)
         daily_stopped = day_pnl <= -CONFIG.MAX_DAILY_LOSS_PCT * cur_eq
 
@@ -594,7 +595,7 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
                     skip("tp1_te_klein")
                     continue
                 lev = CONFIG.get_leverage(coin)
-                cur_eq = START_EQUITY + cash_pnl
+                cur_eq = initial_equity + cash_pnl
                 size, notional, margin, risk_usdc, risk_after_fees, roundtrip = \
                     env["compute_size_for_risk"](cur_eq, price, sl,
                                                  CONFIG.get_risk_pct(coin), lev, coin)
@@ -630,7 +631,7 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
                     print(f"[{dt_close}] OPEN {side} {coin} @ {price:.5f} sl={sl:.5f} tp={tp:.5f} size={size}")
 
         # equity curve (realized cash + open posities op close gemarkt)
-        eq = START_EQUITY + cash_pnl
+        eq = initial_equity + cash_pnl
         for p in positions:
             close_px = float(data[p.coin]["df1"]["close"].iloc[t])
             if p.side == "LONG":
@@ -651,7 +652,9 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
         else:
             gross = (p.entry - last_close) * p.size_left * p.ct
         exit_costs = last_close * p.size_left * p.ct * (p.fee + p.slip)
-        p.realized += gross - exit_costs
+        exit_net = gross - exit_costs
+        p.realized += exit_net
+        cash_pnl += exit_net
         p.reason = "EOD"
         p.close_dt = last_dt
         trades.append({
@@ -670,11 +673,11 @@ def run_backtest(env, bt_start=BT_START, bt_end=None, verbose=False, mode="polyl
         "n_bars": t_end - t_start + 1,
         "n_quick_filters": n_quick,
         "n_analyses": n_analysis,
-        "start_equity": START_EQUITY,
+        "start_equity": initial_equity,
         "skip_counts": skip_counts,
         "log_counts": env["log"].count,
     }
-    return trades, equity_curve, stats, START_EQUITY + cash_pnl
+    return trades, equity_curve, stats, initial_equity + cash_pnl
 
 
 def summarize(trades, equity_curve, stats, final_equity):
@@ -731,26 +734,42 @@ def summarize(trades, equity_curve, stats, final_equity):
 
 def main():
     import argparse
+
+    def cli_datetime(value):
+        if value is None:
+            return None
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true", help="korte testperiode")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--mode", default="polyline", choices=["polyline", "sl_first"],
                     help="intrabar-simulatie: polyline (centraal) of sl_first (pessimistisch)")
+    ap.add_argument("--start", help="startdatum in ISO-format, bijv. 2025-12-30T20:00:00Z")
+    ap.add_argument("--end", help="einddatum in ISO-format, bijv. 2026-12-30T20:00:00Z")
+    ap.add_argument("--start-equity", type=float, default=START_EQUITY)
+    ap.add_argument("--output-dir", help="outputmap relatief aan backtest/ of een absoluut pad")
     args = ap.parse_args()
 
     t0 = time.time()
     env = extract_bot_env()
     print(f"Bot-code geextraheerd ({time.time() - t0:.1f}s) | mode={args.mode}")
 
-    bt_start = BT_START
-    bt_end = None
+    bt_start = cli_datetime(args.start) or BT_START
+    bt_end = cli_datetime(args.end)
     if args.smoke:
         bt_start = datetime(2026, 12, 16, tzinfo=timezone.utc)
-    trades, curve, stats, final_eq = run_backtest(env, bt_start, bt_end, args.verbose,
-                                                  mode=args.mode)
+    trades, curve, stats, final_eq = run_backtest(
+        env, bt_start, bt_end, args.verbose, mode=args.mode, start_equity=args.start_equity
+    )
     print(f"Backtest gedraaid ({time.time() - t0:.1f}s)")
     summarize(trades, curve, stats, final_eq)
-    out = os.path.join(SCRIPT_DIR, "smoke" if args.smoke else "results")
+    out = args.output_dir or os.path.join("smoke" if args.smoke else "results")
+    if not os.path.isabs(out):
+        out = os.path.join(SCRIPT_DIR, out)
     os.makedirs(out, exist_ok=True)
     suffix = "" if args.mode == "polyline" else f"_{args.mode}"
     pd.DataFrame(trades).to_csv(f"{out}/trades{suffix}.csv", index=False)
