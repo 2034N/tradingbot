@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.request
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -425,6 +426,62 @@ class OkxRequestTests(unittest.TestCase):
         body = json.loads(session.calls[0][2]["data"])
         self.assertEqual(body["sz"], "10")
         self.assertEqual(body["clOrdId"], "client-1")
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = make_config(tempfile.mkdtemp(), DASHBOARD_ENABLED="true")
+        self.bot = bot_module.TradingBot(self.cfg, FakeExchange())
+        self.server = bot_module.DashboardServer(self.bot, "127.0.0.1", 0)
+        self.server.start()
+        self.base_url = f"http://127.0.0.1:{self.server.port}"
+
+    def tearDown(self):
+        self.server.stop()
+
+    def test_dashboard_serves_page_status_and_controls(self):
+        with urllib.request.urlopen(self.base_url + "/", timeout=5) as response:
+            page = response.read().decode("utf-8")
+        self.assertIn("WaveTrend-only Bot", page)
+        self.assertIn("Open Posities", page)
+        self.assertIn("setInterval(refresh,3000)", page)
+        with urllib.request.urlopen(self.base_url + "/api/status", timeout=5) as response:
+            status = json.loads(response.read())
+        self.assertEqual(status["mode"], "PAPER")
+        self.assertEqual(status["coins"], ["ETH"])
+        request = urllib.request.Request(
+            self.base_url + "/api/control",
+            data=json.dumps({"action": "toggle_auto"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            result = json.loads(response.read())
+        self.assertTrue(result["ok"])
+        self.assertFalse(self.bot.auto_trade)
+        for action, expected in (("stop", True), ("start", False)):
+            request = urllib.request.Request(
+                self.base_url + "/api/control",
+                data=json.dumps({"action": action}).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertTrue(json.loads(response.read())["ok"])
+            self.assertEqual(self.bot.paused, expected)
+
+    def test_dashboard_manual_trade_and_leverage_validation(self):
+        self.bot.ex.candles = candles_with_prices([100.0] * 60)
+        blue = ([1.0] * 60, [0.0] * 60, [False] * 60, [False] * 60)
+        with patch.object(bot_module, "wavetrend_compute", return_value=blue):
+            result = self.bot.handle_dashboard_action({"action": "long", "coin": "ETH"})
+        self.assertTrue(result["ok"])
+        self.assertIsNotNone(self.bot.get_position("ETH"))
+        self.assertTrue(self.bot.handle_dashboard_action({"action": "close", "coin": "ETH"})["ok"])
+        self.assertIsNone(self.bot.get_position("ETH"))
+        self.assertFalse(self.bot.handle_dashboard_action({"action": "leverage", "coin": "ETH", "leverage": 0})["ok"])
+
+    def test_dashboard_rejects_non_loopback_bind(self):
+        with self.assertRaises(ValueError):
+            bot_module.DashboardServer(self.bot, "0.0.0.0", 0)
 
 
 if __name__ == "__main__":

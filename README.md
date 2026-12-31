@@ -54,6 +54,16 @@ Belangrijke instellingen:
 
 De state is versie- en modus-geïsoleerd, zodat een oude of LIVE-state niet per ongeluk in PAPER wordt geladen. Externe OKX-posities zonder lokale state blokkeren nieuwe entries voor die coin; externe closes worden pas na herhaalde bevestiging gereconcilieerd.
 
+### Dashboard
+
+Bij het doorlopen van de bot start het dashboard automatisch op:
+
+```text
+http://127.0.0.1:8071
+```
+
+Het dashboard toont de WaveTrend-signalen, balans, open posities, gesloten trades en logs. Je kunt Start/Stop, Auto, Close All, per coin Long/Short/Close en de leverage bedienen. De server is alleen via loopback bereikbaar. Gebruik `DASHBOARD_ENABLED=false` om het dashboard uit te schakelen of `DASHBOARD_PORT` om de poort te wijzigen. Het dashboard start niet bij `--once`.
+
 ### Tests
 
 ```bash
@@ -61,8 +71,8 @@ python3 -m py_compile waveomkering.py tests/test_waveomkering.py
 python3 -m unittest discover -s tests -v
 ```
 
-De tests gebruiken fake exchanges en stellen geen echte orders uit.
+De tests gebruiken fake exchanges en stellen geen echte orders uit. Ook de loopback-dashboard-endpoints worden getest.
 
 ### Scope
 
-Dit is een zelfstandige REST-polling-versie. Het oude interactieve Flask-dashboard, de plotly/matplotlib-charts en de websocket-ticker zijn niet overgenomen. De bestaande backtest onder `backtest/` is ongewijzigd gebleven.
+Dit is een zelfstandige REST-polling-versie met een lichtgewicht HTML/JSON-dashboard. De oude Dash/plotly/matplotlib-charts en websocket-ticker zijn niet overgenomen. De bestaande backtest onder `backtest/` is ongewijzigd gebleven.

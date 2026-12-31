@@ -12,6 +12,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -20,8 +21,9 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 try:
@@ -104,6 +106,10 @@ class Config:
         self.TF = "1H"
         self.FETCH_LIMIT = max(60, _env_int(self._env, "FETCH_LIMIT", 300))
         self.LOOP_SLEEP_SEC = max(5.0, _env_float(self._env, "LOOP_SLEEP_SEC", 30.0))
+        self.DASHBOARD_ENABLED = _env_bool(self._env, "DASHBOARD_ENABLED", True)
+        self.DASHBOARD_HOST = _env(self._env, "DASHBOARD_HOST", "127.0.0.1")
+        self.DASHBOARD_PORT = min(65535, max(1, _env_int(self._env, "DASHBOARD_PORT", 8071)))
+        self.DASHBOARD_REFRESH_MS = max(1000, _env_int(self._env, "DASHBOARD_REFRESH_MS", 3000))
         self.OKX_REST = _env(self._env, "OKX_REST", "https://my.okx.com").rstrip("/")
         self.OKX_REST_FALLBACK = _env(self._env, "OKX_REST_FALLBACK", "https://eea.okx.com").rstrip("/")
         self.OKX_API_KEY = _env(self._env, "OKX_API_KEY", "")
@@ -1020,6 +1026,8 @@ class TradingBot:
         self._missing_okx_counts: Dict[str, int] = {}
         self._lock = threading.RLock()
         self.running = False
+        self.paused = False
+        self.log_history: List[str] = []
         self.day_start_date = datetime.now(timezone.utc).date()
         self.day_start_equity = self.paper_balance
         self.realized_today = 0.0
@@ -1034,6 +1042,9 @@ class TradingBot:
         return self.live_balance if self.mode == "LIVE" else self.paper_balance
 
     def log(self, message: str) -> None:
+        entry = f"{ams_now().isoformat()} | {message}"
+        self.log_history.append(entry)
+        del self.log_history[:-200]
         log.info(message)
 
     def get_position(self, coin: str) -> Optional[Position]:
@@ -1582,6 +1593,10 @@ class TradingBot:
         self._open_position(coin, direction, market_price, analysis["atr"], analysis)
 
     def tick(self) -> None:
+        with self._lock:
+            self._tick_locked()
+
+    def _tick_locked(self) -> None:
         self._check_daily_reset()
         if self.mode == "LIVE":
             self._refresh_balance()
@@ -1594,21 +1609,39 @@ class TradingBot:
         self.save_state()
 
     def run_forever(self) -> None:
+        dashboard: Optional[DashboardServer] = None
         self.running = True
+        self.paused = False
         self.log(f"Bot started in {self.mode} mode with {len(self.cfg.BASE_COINS)} coins")
+        if self.cfg.DASHBOARD_ENABLED:
+            try:
+                dashboard = DashboardServer(self, self.cfg.DASHBOARD_HOST, self.cfg.DASHBOARD_PORT)
+                dashboard.start()
+            except (OSError, ValueError) as exc:
+                self.log(f"Dashboard failed to start: {exc}")
         try:
             while self.running:
-                self.tick()
+                if not self.paused:
+                    self.tick()
                 time.sleep(self.cfg.LOOP_SLEEP_SEC)
         except KeyboardInterrupt:
             self.log("Stopping bot")
         finally:
             self.running = False
+            if dashboard is not None:
+                dashboard.stop()
             self.save_state()
 
     def close_coin(self, coin: str) -> bool:
+        coin = coin.upper()
         position = self.get_position(coin)
         if position is None:
+            if self.mode == "LIVE" and coin in self._external_coins:
+                inst_id = self.ex.get_xperp_instid(coin) or self.cfg.rest_symbol(coin)
+                result = self.ex.close_position_market(inst_id, self.cfg.MARGIN_MODE)
+                if result.get("ok"):
+                    self._external_coins.discard(coin)
+                    return True
             return False
         price = self._last_prices.get(position.coin) or self.ex.fetch_ticker_price(position.symbol) or position.current_price
         return self._close_position_locked(position, price, "MANUAL")
@@ -1617,13 +1650,211 @@ class TradingBot:
         for position in list(self.positions):
             self.close_coin(position.coin)
 
+    def manual_trade(self, coin: str, direction: str) -> bool:
+        coin = coin.upper()
+        direction = direction.upper()
+        if direction not in ("LONG", "SHORT") or self._has_position(coin) or coin in self._external_coins:
+            return False
+        inst_id = self.ex.get_xperp_instid(coin) or self.cfg.rest_symbol(coin)
+        price = self.ex.fetch_ticker_price(inst_id)
+        candles = self.ex.fetch_ohlcv(inst_id, "1H", self.cfg.FETCH_LIMIT)
+        if price is None or len(candles) < 60:
+            return False
+        analysis = analyse_entry_1h(candles, coin=coin, cfg=self.cfg)
+        atr = safe_float(analysis.get("atr")) if analysis.get("ok") else 0.0
+        if atr <= 0:
+            return False
+        return self._open_position(coin, direction, price, atr, {"bar_ts": f"manual:{int(time.time())}"})
+
+    def handle_dashboard_action(self, action: Dict[str, Any]) -> Dict[str, Any]:
+        name = str(action.get("action", ""))
+        with self._lock:
+            if name == "start":
+                self.paused = False
+                self.running = True
+            elif name == "stop":
+                self.paused = True
+            elif name == "toggle_auto":
+                self.auto_trade = not self.auto_trade
+            elif name == "close_all":
+                self.close_all()
+            elif name in ("close", "long", "short", "leverage"):
+                coin = str(action.get("coin", "")).upper()
+                if coin not in self.cfg.BASE_COINS:
+                    return {"ok": False, "error": "unknown coin"}
+                if name == "close":
+                    ok = self.close_coin(coin)
+                elif name in ("long", "short"):
+                    ok = self.manual_trade(coin, name)
+                else:
+                    try:
+                        leverage = int(action.get("leverage", 0))
+                    except (TypeError, ValueError):
+                        return {"ok": False, "error": "invalid leverage"}
+                    if leverage < 1 or leverage > self.cfg.MAX_LEVERAGE_HARD:
+                        return {"ok": False, "error": f"leverage must be between 1 and {self.cfg.MAX_LEVERAGE_HARD}"}
+                    self.cfg.set_leverage(coin, leverage)
+                    if self.mode == "LIVE":
+                        inst_id = self.ex.get_xperp_instid(coin) or self.cfg.rest_symbol(coin)
+                        result = self.ex.set_leverage(inst_id, self.cfg.get_leverage(coin), self.cfg.MARGIN_MODE)
+                        if not result.get("ok"):
+                            return {"ok": False, "error": result.get("error", "leverage update failed")}
+                    ok = True
+                if not ok:
+                    return {"ok": False, "error": f"{name} failed for {coin}"}
+            else:
+                return {"ok": False, "error": "unknown action"}
+            self.save_state()
+            return {"ok": True, "status": self.get_status()}
+
     def get_status(self) -> Dict[str, Any]:
-        return {
-            "mode": self.mode, "auto_trade": self.auto_trade, "balance": self.balance,
-            "equity": self.get_equity(), "positions": [serialize_position(position) for position in self.positions],
-            "closed_trades": len(self.closed_trades), "realized_today": self.realized_today,
-            "halted_for_day": self.halted_for_day, "last_tick": self.last_tick_status,
-        }
+        with self._lock:
+            return {
+                "mode": self.mode, "auto_trade": self.auto_trade, "balance": self.balance,
+                "equity": self.get_equity(), "positions": [serialize_position(position) for position in self.positions],
+                "closed_trades": len(self.closed_trades), "realized_today": self.realized_today,
+                "halted_for_day": self.halted_for_day, "last_tick": self.last_tick_status,
+                "running": self.running, "paused": self.paused, "coins": self.cfg.BASE_COINS,
+                "leverage": {coin: self.cfg.get_leverage(coin) for coin in self.cfg.BASE_COINS},
+                "closed_trade_rows": [serialize_trade(trade) for trade in self.closed_trades[-100:]],
+                "log": list(self.log_history[-100:]),
+                "dashboard": {"host": self.cfg.DASHBOARD_HOST, "port": self.cfg.DASHBOARD_PORT},
+            }
+
+
+DASHBOARD_HTML = r"""<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WaveTrend Bot</title>
+<style>
+body{background:#0a0a1a;color:#eee;font:14px Arial,sans-serif;margin:16px}h1{color:#00ff88;font-size:20px}h2{color:#88ddff;font-size:16px;margin-top:22px}.summary,.card,pre{background:#151525;border:1px solid #333;border-radius:6px;padding:10px}.controls{margin:12px 0}button{background:#3498db;color:white;border:0;border-radius:4px;padding:7px 11px;margin:2px;cursor:pointer}button.close{background:#7f8c8d}button.short{background:#c0392b}button.long{background:#27ae60}input{width:55px;background:#111;color:white;border:1px solid #555;padding:4px}.grid{display:flex;flex-wrap:wrap;gap:8px}.card{min-width:260px;vertical-align:top}.muted{color:#aaa}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #333;padding:5px;text-align:left}th{background:#252545}pre{white-space:pre-wrap;max-height:260px;overflow:auto;color:#88ff88}#message{color:#ffaa88;min-height:20px}
+</style>
+</head>
+<body>
+<h1>WaveTrend-only Bot — OKX X-Perps</h1>
+<div id="summary" class="summary"></div>
+<div class="controls">
+<button onclick="control('start')">Start</button>
+<button onclick="control('stop')">Stop</button>
+<button onclick="control('toggle_auto')">Toggle Auto</button>
+<button class="close" onclick="control('close_all')">Close All</button>
+</div>
+<div id="message"></div>
+<div id="coins" class="grid"></div>
+<h2>Open Posities</h2><div id="positions"></div>
+<h2>Gesloten Trades</h2><div id="closed"></div>
+<h2>Log</h2><pre id="log"></pre>
+<script>
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function control(action,coin,leverage){
+  const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,coin,leverage})});
+  const result=await response.json();
+  document.getElementById('message').textContent=result.ok?'':'Aktie mislukt: '+(result.error||response.status);
+  refresh();
+}
+function table(rows,columns){
+  if(!rows.length)return '<p class="muted">Geen</p>';
+  return '<table><thead><tr>'+columns.map(c=>'<th>'+esc(c.label)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+columns.map(c=>'<td>'+esc(row[c.key]??'')+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
+function render(s){
+  const state=s.paused?'PAUZE':(s.running?'RUNNING':'STOPPED');
+  document.getElementById('summary').innerHTML='<b>'+esc(s.mode)+' | '+esc(state)+'</b> | Balance: $'+esc(Number(s.balance).toFixed(2))+' | Equity: $'+esc(Number(s.equity).toFixed(2))+' | Open: '+esc(s.positions.length)+'/'+esc(s.coins.length)+' | Auto: '+(s.auto_trade?'AAN':'UIT')+' | Dag PnL: $'+esc(Number(s.realized_today).toFixed(2));
+  document.getElementById('coins').innerHTML=s.coins.map(coin=>{
+    const t=s.last_tick[coin]||{};
+    const color=t.wt_bull?'BLAUW':(t.wt_bear?'PAARS':'—');
+    const signal=t.long_entry?'LONG':(t.short_entry?'SHORT':'—');
+    const position=s.positions.find(p=>p.coin===coin);
+    const side=position?position.side:'FLAT';
+    return '<div class="card"><b style="color:#00ff88">'+esc(coin)+'</b> | '+esc(side)+'<br><span class="muted">Prijs: '+esc(t.price??'—')+' | WT: '+esc(color)+' | Signaal: '+esc(signal)+'</span><br><span class="muted">'+esc(t.reason||'')+'</span><br>Hefboom: <input type="number" min="1" max="10" value="'+esc(s.leverage[coin])+'" onchange="control(\'leverage\',\''+esc(coin)+'\',this.value)"><br><button class="long" onclick="control(\'long\',\''+esc(coin)+'\')">Long</button><button class="short" onclick="control(\'short\',\''+esc(coin)+'\')">Short</button><button class="close" onclick="control(\'close\',\''+esc(coin)+'\')">Close</button></div>';
+  }).join('');
+  const positions=s.positions.map(p=>({...p,entry:p.entry_price,current:p.current_price,sl:p.sl_price,source:p.sl_source,pnl:p.net_unrealized_pnl}));
+  document.getElementById('positions').innerHTML=table(positions,[{key:'coin',label:'Coin'},{key:'side',label:'Side'},{key:'entry',label:'Entry'},{key:'current',label:'Current'},{key:'size',label:'Size'},{key:'sl',label:'SL'},{key:'source',label:'SL-bron'},{key:'pnl',label:'Netto-PnL'},{key:'be_sl_applied',label:'BE-SL'},{key:'trailing_active',label:'Trailing'}]);
+  document.getElementById('closed').innerHTML=table(s.closed_trade_rows,[{key:'coin',label:'Coin'},{key:'side',label:'Side'},{key:'entry_price',label:'Entry'},{key:'exit_price',label:'Exit'},{key:'realized_pnl',label:'PnL'},{key:'fees',label:'Fees'},{key:'exit_reason',label:'Reden'},{key:'sl_source',label:'SL-bron'}]);
+  document.getElementById('log').textContent=(s.log||[]).join('\n');
+}
+async function refresh(){
+  try{const response=await fetch('/api/status',{cache:'no-store'});render(await response.json());}catch(error){document.getElementById('message').textContent='Dashboard niet bereikbaar: '+error;}
+}
+refresh();setInterval(refresh,__DASHBOARD_REFRESH_MS__);
+</script>
+</body>
+</html>
+"""
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    def _send(self, status: int, body: Any, content_type: str) -> None:
+        payload = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/":
+            page = DASHBOARD_HTML.replace("__DASHBOARD_REFRESH_MS__", str(self.server.bot.cfg.DASHBOARD_REFRESH_MS))
+            self._send(200, page, "text/html; charset=utf-8")
+        elif path == "/api/status":
+            self._send(200, json.dumps(self.server.bot.get_status(), default=str), "application/json; charset=utf-8")
+        else:
+            self._send(404, "not found", "text/plain; charset=utf-8")
+
+    def do_POST(self) -> None:
+        if urlparse(self.path).path != "/api/control":
+            self._send(404, "not found", "text/plain; charset=utf-8")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 16384:
+                raise ValueError("invalid request size")
+            action = json.loads(self.rfile.read(length))
+            if not isinstance(action, dict):
+                raise ValueError("object expected")
+            result = self.server.bot.handle_dashboard_action(action)
+            self._send(200 if result.get("ok") else 400, json.dumps(result, default=str), "application/json; charset=utf-8")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._send(400, json.dumps({"ok": False, "error": str(exc)}), "application/json; charset=utf-8")
+        except Exception as exc:
+            log.exception("dashboard request failed")
+            self._send(500, json.dumps({"ok": False, "error": str(exc)}), "application/json; charset=utf-8")
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        log.debug("dashboard: " + fmt, *args)
+
+
+class DashboardServer:
+    def __init__(self, bot: TradingBot, host: str = "127.0.0.1", port: int = 8071):
+        if host != "localhost":
+            try:
+                address = ipaddress.ip_address(host)
+            except ValueError as exc:
+                raise ValueError("dashboard host must be a loopback address") from exc
+            if address.version != 4 or not address.is_loopback:
+                raise ValueError("dashboard host must be a loopback address")
+        self.bot = bot
+        self.httpd = ThreadingHTTPServer((host, port), DashboardHandler)
+        self.httpd.bot = bot
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, name="wavetrend-dashboard", daemon=True)
+        self._started = False
+
+    def start(self) -> None:
+        self.thread.start()
+        self._started = True
+        log.info(f"Dashboard running on http://{self.httpd.server_address[0]}:{self.port}")
+
+    def stop(self) -> None:
+        if self._started:
+            self.httpd.shutdown()
+            self.thread.join(timeout=5)
+            self._started = False
+        self.httpd.server_close()
 
 
 def save_state(bot: TradingBot) -> None:
